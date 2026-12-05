@@ -10,9 +10,9 @@ JavaScript;PHP
 JavaScript;Python
 "Java Script";Python
 Backend
-Node|NodeJS
+Node|NodeJS|Node.js|"Node JS"
 React|ReactJS|React.js|"React JS"
-Next.js|Nextjs
+Next.js|Nextjs"|"Next JS"
 NestJS|Nest.js|"Nest JS"
 NestJS|Nest.js|"Nest JS"
 "Domain-Driven Design"|DDD
