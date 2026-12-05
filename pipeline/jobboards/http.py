@@ -1,10 +1,12 @@
 """Tiny stdlib-only HTTP helpers shared by board modules.
 
-Sequential (no parallelism), with a polite throttle between requests.
-urllib suffices: none of the boards TLS-fingerprint-gate the endpoints
-we use (see docs/hosts/*.md). Transient throttling (HTTP 429/503) is
-retried with backoff — bursty multi-query runs can trip it even under
-the throttle (observed on czyjesteldorado.pl).
+Polite per-host throttle between requests — one thread only (see
+docs/adr/0001): each host keeps its own pace, so boards can later be
+scraped as concurrent asyncio tasks without pacing against one
+another. urllib suffices: none of the boards TLS-fingerprint-gate
+the endpoints we use (see docs/hosts/*.md). Transient throttling
+(HTTP 429/503) is retried with backoff — bursty multi-query runs
+can trip it even under the throttle (observed on czyjesteldorado.pl).
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import sqlite3
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from pipeline.db import HttpCacheRepository, ensure_db
 
@@ -22,10 +25,16 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-_REQUEST_DELAY = 1.3  # seconds between consecutive requests
+_REQUEST_DELAY = 1.3  # seconds between consecutive requests to the same host
 _RETRIES = 3
 _RETRY_DELAYS = (5, 10, 20)  # seconds; Retry-After header wins when numeric
-_last_request_at = float("-inf")
+
+# monotonic timestamp of the last request per host — paces each
+# host independently, so concurrent boards (asyncio tasks, per
+# docs/adr/0001) never pace-limit one another; traffic to one host
+# from several boards is still merged: keyed by hostname, not by
+# board.
+_last_request_per_host: dict[str, float] = {}
 
 # -- HTTP response cache (SQLite) ---------------------------------------
 # Successful responses are cached so repeat runs don't re-fetch what we
@@ -79,13 +88,15 @@ def _cache_store(key: str, method: str, url: str, status: int, body: bytes) -> N
         pass
 
 
-def _throttle() -> None:
-    global _last_request_at
-    now = time.monotonic()
-    wait = _REQUEST_DELAY - (now - _last_request_at)
+def _throttle_host(url: str) -> None:
+    """Sleep until `url`'s host may be hit again, then stamp the slot."""
+    key = urlsplit(url).hostname or url
+    wait = _REQUEST_DELAY - (
+        time.monotonic() - _last_request_per_host.get(key, float("-inf"))
+    )
     if wait > 0:
         time.sleep(wait)
-    _last_request_at = time.monotonic()
+    _last_request_per_host[key] = time.monotonic()
 
 
 def _retry_delay(attempt: int, exc: urllib.error.HTTPError) -> float:
@@ -103,7 +114,7 @@ def _log_response(
     error_body: bytes | None = None, *, cache: bool = False,
 ) -> None:
     marker = " [cache]" if cache else ""
-    print(f"[http] {status} {method} {url}{marker}", flush=True)
+    print(f"[http]{marker} {status} {method} {url}", flush=True)
     if status >= 400 and error_body:
         text = error_body[:_ERROR_BODY_LIMIT].decode("utf-8", "replace")
         more = "…" if len(error_body) > _ERROR_BODY_LIMIT else ""
@@ -126,7 +137,7 @@ def _request(
             status, data = cached
             _log_response(method, url, status, cache=True)
             return data, None  # response headers aren't cached
-    _throttle()
+    _throttle_host(url)
     hdrs = {"User-Agent": USER_AGENT}
     if headers:
         hdrs.update(headers)
@@ -215,7 +226,7 @@ def _cffi_fetch(
         ) from exc
 
     for attempt in range(_RETRIES + 1):
-        _throttle()
+        _throttle_host(url)
         resp = cffi_requests.get(
             url, headers=headers, timeout=timeout, impersonate="chrome"
         )
