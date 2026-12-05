@@ -41,14 +41,14 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 * values match as whole words (not substrings), case-insensitively
 * a malformed file is a fatal error (the run fails with `file:line` context)
 
-| File | Effect |
-|---|---|
-| `blacklist_title.txt` | skips offers whose position name matches a line |
-| `blacklist_company.txt` | skips offers whose company name matches a line |
-| `blacklist_tech.txt` | skips offers where a line matches position, company or any tech |
-| `whitelist.txt` | skips offers unless at least one line matches (empty file = accept all) |
-| `green.txt` | each matching line adds +1 to the offer's score |
-| `red.txt` | each matching line adds -1 to the offer's score |
+| File                    | Effect                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `blacklist_title.txt`   | skips offers where title contains blacklisted entry                          |
+| `blacklist_company.txt` | skips offers where company contains blacklisted entry                        |
+| `blacklist_tech.txt`    | skips offers where title, company or any tech contains blacklisted entry     |
+| `whitelist.txt`         | skips offers unless title, company or any tech contains an whitelisted entry |
+| `green.txt`             | each matching line adds +1 to the offer's score                              |
+| `red.txt`               | each matching line adds -1 to the offer's score                              |
 
 ## Output
 
