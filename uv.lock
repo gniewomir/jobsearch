@@ -141,7 +141,7 @@ wheels = [
 [[package]]
 name = "jobsearch"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "curl-cffi" },
     { name = "typer" },

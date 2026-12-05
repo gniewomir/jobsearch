@@ -14,10 +14,10 @@ Requires Python >= 3.14.
 uv sync            # or: pip install curl-cffi>=0.17.0 typer
 
 # scrape today's offers (Europe/Warsaw)
-./run.sh pipeline             # or: uv run python -m pipeline pipeline
+./run.sh pipeline             # or: uv run jobsearch pipeline
 
 # scrape a specific day
-./run.sh pipeline 2026-12-04  # or: uv run python -m pipeline pipeline 2026-12-04
+./run.sh pipeline 2026-12-04  # or: uv run jobsearch pipeline 2026-12-04
 ```
 
 Only offers whose publication/renewal date falls within the target day are

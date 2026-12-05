@@ -1,5 +1,6 @@
 __pycache__
 data/*.txt
+dist/
 .http_cache/
 .idea
 .venv
