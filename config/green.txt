@@ -1,3 +1,6 @@
+# note: duplicates increase weight
+TypeScript
+TypeScript
 TypeScript;PHP
 "Type Script";PHP
 TypeScript;Python
@@ -11,6 +14,7 @@ Node|NodeJS
 React|ReactJS|React.js|"React JS"
 Next.js|Nextjs
 NestJS|Nest.js|"Nest JS"
+NestJS|Nest.js|"Nest JS"
 "Domain-Driven Design"|DDD
 TDD
 Symfony
@@ -19,3 +23,4 @@ SQS
 Linux
 Docker
 PostgreSQL
+krakow|Kraków

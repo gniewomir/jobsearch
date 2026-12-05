@@ -76,26 +76,22 @@ def main() -> int:
     # Loop 1: scrape and filter — collect the offers that pass.
     for board_cls in BOARDS:
         board = board_cls()
-        try:
-            for offer in board.offers():
-                if is_outside_target_day(offer, day):
-                    ensure_key_and_increment(stats, "skipped_outside_day")
-                    ensure_key_and_increment(stats, f"skipped_outside_day_{board.name}")
-                    continue
-                ensure_key_and_increment(stats, "found")
-                ensure_key_and_increment(stats, f"found_{board.name}")
+        for offer in board.offers():
+            if is_outside_target_day(offer, day):
+                ensure_key_and_increment(stats, "skipped_outside_day")
+                ensure_key_and_increment(stats, f"skipped_outside_day_{board.name}")
+                continue
+            ensure_key_and_increment(stats, "found")
+            ensure_key_and_increment(stats, f"found_{board.name}")
 
-                failing = [spec for spec in specs if not spec.is_satisfied_by(offer)]
-                if failing:
-                    for spec in failing:
-                        ensure_key_and_increment(stats, f"skipped_{spec.name}")
-                        ensure_key_and_increment(stats, f"skipped_{spec.name}_{board.name}")
-                    continue
+            failing = [spec for spec in specs if not spec.is_satisfied_by(offer)]
+            if failing:
+                for spec in failing:
+                    ensure_key_and_increment(stats, f"skipped_{spec.name}")
+                    ensure_key_and_increment(stats, f"skipped_{spec.name}_{board.name}")
+                continue
 
-                accepted.append(offer)
-        except Exception as exc:  # keep other boards running
-            print(f"{board.name}: ERROR: {exc}", file=sys.stderr)
-            raise exc
+            accepted.append(offer)
         log_message(f"[{board.name}] done")
 
     # Loop 2: deduplicate the accepted offers.

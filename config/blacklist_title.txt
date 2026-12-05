@@ -47,3 +47,5 @@ Go
 Data
 "Infrastructure Engineer"
 "Integration Engineer"
+Designer
+Marketing
