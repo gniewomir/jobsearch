@@ -1,0 +1,290 @@
+"""theprotocol.it — Grupa Pracuj's tech job board.
+
+The public site sits behind a Cloudflare JS challenge, but the real
+backend lives on the unchallenged `apus-api.theprotocol.it` host
+(see docs/hosts/theprotocol.it.md):
+
+* listings come from `POST /offers/_search?pageNumber=N&pageSize=50`
+  with a JSON filter body (the site's `/filtry/...` URLs are SEO
+  packaging of that same filter model — see `_filter_body` for the
+  verified segment grammar);
+* the POST is antiforgery-gated: a `GET /csrf-token` hands out the
+  `_stemantiforgery` + `XSRF-TOKEN` cookies that must accompany every
+  search request (401 without them);
+* full technology stacks (expected + optional) and the renewal date
+  are listing-insufficient, so each offer gets a cookie-less
+  `GET /offers/{id}` detail fetch.
+"""
+from __future__ import annotations
+
+import re
+from urllib.error import HTTPError
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+from . import http
+from .base import JobBoard, JobOffer, parse_iso_datetime
+from .searches import urls_for
+
+API_BASE = "https://apus-api.theprotocol.it"
+SEARCH_URL = API_BASE + "/offers/_search"
+CSRF_URL = API_BASE + "/csrf-token"
+OFFER_URL_TEMPLATE = API_BASE + "/offers/{}"
+SITE_URL_TEMPLATE = "https://theprotocol.it/szczegoly/praca/{}"
+
+PAGE_SIZE = 50
+
+# Site dictionary ids (docs/hosts/theprotocol.it.md) for the position
+# levels the /filtry URL grammar can carry in the `;t/{levels}` segment.
+POSITION_LEVEL_IDS = {
+    "trainee": 1,
+    "assistant": 3,
+    "junior": 17,
+    "mid": 4,
+    "senior": 18,
+    "expert": 19,
+    "lead": 5,
+    "manager": 20,
+    "head": 6,
+    "executive": 21,
+}
+
+# URL slugs -> API display names for well-known technologies; unknown
+# slugs fall back to capitalize() (or upper() for short acronyms).
+_TECH_DISPLAY_NAMES = {
+    ".net": ".NET",
+    "c#": "C#",
+    "c++": "C++",
+    "java": "Java",
+    "javascript": "JavaScript",
+    "php": "PHP",
+    "python": "Python",
+    "typescript": "TypeScript",
+}
+
+# /filtry/{tech} — the path's first segment; the rest of the grammar
+# (segments separated by ';') is parsed in _filter_body:
+#   ;t/{levels}        -> positionLevelIds
+#   ;p/{city|zdalna}   -> cities, or workModeCodes for the 'zdalna' slug
+#   ;wp/{workmodes}    -> workModeCodes
+#   ;rw (bare segment) -> fromExternalLocations: true
+_FILTER_URL_RE = re.compile(r"^/filtry/(?P<tech>[^;/]+)$")
+
+# Work-mode urlName -> API `workModeCodes` value (site dictionary,
+# docs/hosts/theprotocol.it.md).
+WORK_MODE_CODES = {
+    "zdalna": "home-office",
+    "hybrydowa": "hybrid",
+    "stacjonarna": "full-office",
+}
+
+
+def _tech_display_name(slug: str) -> str:
+    """URL technology slug -> API display name (e.g. 'javascript' ->
+    'JavaScript', '.net' -> '.NET')."""
+    key = slug.strip().lower()
+    if key in _TECH_DISPLAY_NAMES:
+        return _TECH_DISPLAY_NAMES[key]
+    return key.upper() if len(key) <= 3 else key.capitalize()
+
+
+class TheProtocolIt(JobBoard):
+    name = "theprotocol.it"
+
+    def __init__(self):
+        self._cookie: str | None = None
+        self._xsrf_token: str | None = None
+
+    # -- antiforgery ---------------------------------------------------
+
+    def _refresh_csrf(self) -> None:
+        """GET /csrf-token and remember the antiforgery pair."""
+        _, headers = http.http_get_with_headers(CSRF_URL)
+        cookies = {}
+        for set_cookie in headers.get_all("Set-Cookie") or []:
+            first = set_cookie.split(";", 1)[0]
+            if "=" in first:
+                cookie_name, value = first.split("=", 1)
+                cookies[cookie_name.strip()] = unquote(value.strip())
+        self._cookie = (
+            f"_stemantiforgery={cookies['_stemantiforgery']}; "
+            f"XSRF-TOKEN={cookies['XSRF-TOKEN']}"
+        )
+        self._xsrf_token = cookies["XSRF-TOKEN"]
+
+    def _search_headers(self) -> dict:
+        return {"Cookie": self._cookie, "X-XSRF-TOKEN": self._xsrf_token}
+
+    # -- URL grammar -> API filter body ----------------------------------
+
+    @staticmethod
+    def _filter_body(url: str) -> dict:
+        """Translate a /filtry/... search URL into the _search filter body.
+
+        Segment grammar (live-verified 2026-12-04, see
+        docs/hosts/theprotocol.it.md): `/filtry/{tech}` followed by
+        ';'-separated segments `t/{levels}`, `p/{city-or-zdalna}`,
+        `wp/{workmodes}` and the bare `rw` marker. `?et=` query params
+        map to excludedTechnologies; everything else in the query
+        (e.g. `sort=date`, a no-op at the API) is ignored.
+        """
+        parts = urlsplit(url)
+        segments = parts.path.split(";")
+        match = _FILTER_URL_RE.match(segments[0])
+        if match is None:
+            raise ValueError(f"unrecognized theprotocol.it URL: {url}")
+        levels = None
+        place = None
+        work_modes = []
+        from_external_locations = False
+        for segment in segments[1:]:
+            if segment == "rw":
+                from_external_locations = True
+                continue
+            if "/" not in segment:
+                raise ValueError(f"bad filter segment {segment!r} in {url!r}")
+            key, _, value = segment.partition("/")
+            if key == "t":
+                levels = value
+            elif key == "p":
+                place = value
+            elif key == "wp":
+                work_modes = value.split(",")
+            else:
+                raise ValueError(
+                    f"unknown filter segment {segment!r} in {url!r}"
+                )
+        if levels:
+            try:
+                position_level_ids = [
+                    POSITION_LEVEL_IDS[level.strip().lower()]
+                    for level in levels.split(",")
+                ]
+            except KeyError as exc:
+                raise ValueError(
+                    f"unknown position level in {url!r}"
+                ) from exc
+        else:
+            position_level_ids = []
+        # `;p/` holds either a city urlName (the API resolves slugs like
+        # 'krakow' to the city) or a work-mode urlName such as 'zdalna'.
+        cities = []
+        if place:
+            place = place.strip().lower()
+            if place in WORK_MODE_CODES:
+                work_modes.append(place)
+            else:
+                cities = [place]
+        try:
+            work_mode_codes = [
+                WORK_MODE_CODES[mode.strip().lower()]
+                for mode in work_modes
+            ]
+        except KeyError as exc:
+            raise ValueError(f"unknown work mode in {url!r}") from exc
+        excluded = [
+            _tech_display_name(value)
+            for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if key == "et"
+        ]
+        return {
+            "typesOfContractIds": [],
+            "positionLevelIds": position_level_ids,
+            "cities": cities,
+            "workModeCodes": work_mode_codes,
+            "onlyWithProjectDescription": False,
+            "expectedTechnologies": [_tech_display_name(match.group("tech"))],
+            "niceToHaveTechnologies": [],
+            "excludedTechnologies": excluded,
+            "regionsOfWorld": [],
+            "keywords": [],
+            "specializationsCodes": [],
+            "isSupportingUkraine": False,
+            "fromExternalLocations": from_external_locations,
+        }
+
+    # -- API calls -------------------------------------------------------
+
+    def _search_page(self, body: dict, page_number: int) -> dict:
+        """POST one _search page; a 401 means stale antiforgery — refresh
+        the CSRF pair and retry once, then raise.
+
+        No `orderby.field`: only `Relevance` is a distinct API value and
+        any other name is silently remapped to the server default
+        `LastRefreshDateUtc` descending (docs/hosts/theprotocol.it.md),
+        which sorts by the internal refresh (publication/renewal)
+        timestamp — the freshest offers first."""
+        url = (
+            f"{SEARCH_URL}?pageNumber={page_number}&pageSize={PAGE_SIZE}"
+        )
+        if self._cookie is None:
+            self._refresh_csrf()
+        try:
+            return http.http_post_json(
+                url, body, headers=self._search_headers(),
+                ttl=http.LISTINGS_TTL,
+            )
+        except HTTPError as exc:
+            if exc.code != 401:
+                raise
+            self._refresh_csrf()
+            return http.http_post_json(
+                url, body, headers=self._search_headers(),
+                ttl=http.LISTINGS_TTL,
+            )
+
+    @staticmethod
+    def _offer_detail(offer_id: str) -> dict:
+        """GET /offers/{id} (no cookies). Cloudflare's transient 1010
+        browser-signature ban (403) falls back to Chrome-impersonated
+        curl_cffi — documented behavior for detail fetches."""
+        url = OFFER_URL_TEMPLATE.format(offer_id)
+        try:
+            return http.http_get_json(url)
+        except HTTPError as exc:
+            if exc.code != 403 or b"error code: 1010" not in exc.read():
+                raise
+            return http.cffi_get_json(url)
+
+    # -- JobBoard --------------------------------------------------------
+
+    def offers(self):
+        for url in urls_for(self.name):
+            body = self._filter_body(url)
+            page_number = 1
+            while True:
+                page = self._search_page(body, page_number)
+                page_offers = page.get("offers") or []
+                if not page_offers:
+                    break
+                for listing in page_offers:
+                    yield self._to_job_offer(listing)
+                if page_number >= (page.get("page") or {}).get("count", 0):
+                    break
+                page_number += 1
+
+    @classmethod
+    def _to_job_offer(cls, listing: dict) -> JobOffer:
+        detail = cls._offer_detail(listing["id"])
+        technologies = detail.get("technologies") or {}
+        technology_stack = [
+            entry["name"]
+            for group in ("expected", "optional")
+            for entry in technologies.get(group) or []
+        ]
+        publication_details = detail.get("publicationDetails") or {}
+        renewed_at = None
+        last_published = publication_details.get("lastPublishedUtc")
+        initially_published = publication_details.get("dateOfInitialPublicationUtc")
+        if last_published and last_published != initially_published:
+            renewed_at = parse_iso_datetime(last_published)
+        published_at = listing.get("publicationDateUtc")
+        return JobOffer(
+            job_id=listing["id"],
+            jobboard_name=cls.name,
+            position_name=listing["title"],
+            company_name=listing["employer"],
+            url=SITE_URL_TEMPLATE.format(listing["offerUrlName"]),
+            published_at=parse_iso_datetime(published_at) if published_at else None,
+            renewed_at=renewed_at,
+            technology_stack=technology_stack,
+        )

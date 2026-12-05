@@ -1,0 +1,56 @@
+# jobsearch
+
+Scrapes IT job offers published on a given day from Polish job boards
+(theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl,
+solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates,
+scores, and writes the results to `data/<YYYY-MM-DD>.txt` (best score first).
+
+## How to run
+
+Requires Python >= 3.14.
+
+```bash
+# install dependency (curl-cffi)
+uv sync            # or: pip install curl-cffi>=0.17.0
+
+# scrape today's offers (Europe/Warsaw)
+python scrape.py            # or: uv run scrape.py
+
+# scrape a specific day
+python scrape.py 2026-12-04
+```
+
+Only offers whose publication/renewal date falls within the target day are
+kept. The output file `data/<YYYY-MM-DD>.txt` is overwritten on every run.
+
+## How to configure
+
+All configuration lives in `config/`.
+
+### `search.txt`
+
+Search URLs to scrape — one per line (`#` comments and blank lines ignored).
+A board with no URLs for its host simply yields no offers.
+
+### Keyword files
+
+Syntax shared by all keyword files (`#` comments and blank lines ignored):
+
+* `|` separates values with OR relation, `;` with AND — never both on one line
+* values containing whitespace must be wrapped in double quotes
+* values match as whole words (not substrings), case-insensitively
+* a malformed file is a fatal error (the run fails with `file:line` context)
+
+| File | Effect |
+|---|---|
+| `blacklist_title.txt` | skips offers whose position name matches a line |
+| `blacklist_company.txt` | skips offers whose company name matches a line |
+| `blacklist_tech.txt` | skips offers where a line matches position, company or any tech |
+| `whitelist.txt` | skips offers unless at least one line matches (empty file = accept all) |
+| `green.txt` | each matching line adds +1 to the offer's score |
+| `red.txt` | each matching line adds -1 to the offer's score |
+
+## Output
+
+`data/<YYYY-MM-DD>.txt` — one block per accepted, deduplicated offer
+(company + position, URLs, tech stack, score), sorted highest score first.

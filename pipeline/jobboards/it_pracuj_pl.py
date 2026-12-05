@@ -1,0 +1,235 @@
+"""it.pracuj.pl — Grupa Pracuj's IT vertical, scraped through its JSON
+gateway, never through the HTML site.
+
+it.pracuj.pl is a Cloudflare-gated Next.js app (plain HTTP clients get
+a TLS-fingerprint-based 403 challenge), but the real data plane is the
+JSON API gateway at https://massachusetts.pracuj.pl (verified endpoints
+and field mappings in docs/hosts/it.pracuj.pl.md):
+
+* GET /jobOffers/listing/grouped?... — grouped listing, plain HTTP,
+  page-numbered (pn, 50 rows per page). An empty groupedOffers array
+  marks the end (too-high pages return 200 + empty, never an error).
+  One grouped offer holds the data shared by all its locations plus
+  offers[] (the same job in several workplaces) — each inner offer is
+  a distinct job offer.
+* GET /offer/{offerId}/composed?languageCode=pl — full offer detail.
+  This one path IS TLS-fingerprint-gated (403 for urllib even with
+  browser headers) and goes through curl_cffi Chrome impersonation.
+  The full technology stack (required + optional) lives there; the
+  listing only exposes the required technologies.
+
+Search URLs use pracuj's mixed path+query grammar, e.g.
+https://it.pracuj.pl/praca/krakow;wp/ostatnich%207%20dni;p,7?rd=30&wm=home-office,full-office,hybrid&itth=40
+which means: path segment `krakow;wp` → wp=Krak%C3%B3w, path segment
+`ostatnich 7 dni;p,7` → p=7, query rd=30 → radius, comma-joined wm →
+repeatable params, itth → technology filter id. Note the workplace
+slug itself ("krakow") is NOT what the API expects ("Kraków"): the
+ASCII form silently matches a wrong subset (verified live: 4 offers
+vs 11), so slugs are resolved through the SSR listing page's own
+dehydrated state (its __NEXT_DATA__ embeds the frontend's fully
+resolved filters), cached per slug.
+"""
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from typing import Iterator
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
+
+from . import http
+from .base import JobBoard, JobOffer, parse_iso_datetime
+from .searches import urls_for
+
+API_BASE = "https://massachusetts.pracuj.pl"
+LISTING_URL = API_BASE + "/jobOffers/listing/grouped"
+DETAIL_URL = API_BASE + "/offer/{job_id}/composed?languageCode=pl"
+# bare listing page used to resolve a workplace slug to its API name
+CITY_PAGE_URL = "https://it.pracuj.pl/praca/{slug};wp"
+
+_ROWS_PER_PAGE = 50
+# appended to every listing query (it.pracuj.pl is subservice=1)
+_FIXED_PARAMS = [
+    ("rop", str(_ROWS_PER_PAGE)),
+    ("iwhpl", "true"),
+    ("subservice", "1"),
+]
+# URL query params the site joins with commas but sends as separate
+# repeatable params to the API
+_LIST_PARAMS = {"wm", "itth"}
+# params owned by this module — never copied from a search URL
+_OWN_PARAMS = {"pn", "rop", "iwhpl", "subservice"}
+
+_OFFER_ID_RE = re.compile(r"oferta,(\d+)")
+_NEXT_DATA_RE = re.compile(
+    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+    re.S,
+)
+
+
+@lru_cache(maxsize=None)
+def _resolve_city(slug: str) -> str:
+    """Resolve a workplace slug from a search URL ("krakow") to the name
+    the listing API expects ("Kraków").
+
+    The API silently under-matches ASCII slugs (wp=Krakow returns a
+    wrong 4-offer subset where wp=Krak%C3%B3w returns 11), so the slug
+    cannot be passed through. The Cloudflare-gated SSR listing page
+    embeds the frontend's fully resolved filters (dehydrated React
+    Query state in __NEXT_DATA__, queryHash '["jobOffers",{...}]') —
+    exactly what the site itself sends to the API. Cached per slug:
+    queries sharing a city pay for one page fetch. A slug the frontend
+    cannot resolve is echoed verbatim; that is treated as an error
+    rather than scraped as a silently wrong subset."""
+    page = http.cffi_get_text(CITY_PAGE_URL.format(slug=quote(slug)))
+    match = _NEXT_DATA_RE.search(page)
+    if not match:
+        raise ValueError(
+            f"cannot resolve workplace slug {slug!r}: no __NEXT_DATA__"
+        )
+    queries = (
+        json.loads(match.group(1))
+        .get("props", {})
+        .get("pageProps", {})
+        .get("dehydratedState", {})
+        .get("queries", [])
+    )
+    for query in queries:
+        try:
+            parts = json.loads(query.get("queryHash", ""))
+        except (TypeError, ValueError):
+            continue
+        if parts and parts[0] == "jobOffers" and isinstance(parts[1], dict):
+            wp = parts[1].get("wp")
+            if isinstance(wp, list) and wp:
+                resolved = str(wp[0])
+            elif isinstance(wp, str) and wp:
+                resolved = wp
+            else:
+                continue
+            if resolved.lower() != slug.lower():
+                return resolved
+            break  # verbatim echo: the frontend could not resolve it
+    raise ValueError(f"cannot resolve workplace slug {slug!r} to its API name")
+
+
+def _translate_url(url: str) -> list[tuple[str, str]]:
+    """Translate one search URL into listing-API query params.
+
+    Path segments carry pracuj's `label;code` grammar: `krakow;wp` means
+    the label is the wp (workplace) value, `...;p,7` means the code part
+    itself carries the value. Query-string params pass through, except
+    comma-joined list params which split into repeatable params
+    (wm=home-office,hybrid → wm=home-office&wm=hybrid) and the
+    pagination/vertical params owned by this module."""
+    parts = urlsplit(url)
+    params: list[tuple[str, str]] = []
+    for segment in parts.path.split("/"):
+        if not segment or segment == "praca":
+            continue
+        pieces = unquote(segment).split(";")
+        label, codes = pieces[0], pieces[1:]
+        for code in codes:
+            if "," in code:
+                key, _, value = code.partition(",")
+                params.append((key, value))  # e.g. p,7 → p=7
+            elif code == "wp":
+                params.append(("wp", _resolve_city(label)))
+            else:
+                params.append((code, label))
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key in _OWN_PARAMS:
+            continue
+        if key in _LIST_PARAMS:
+            params.extend((key, v) for v in value.split(",") if v)
+        else:
+            params.append((key, value))
+    return params
+
+
+class ItPracujPl(JobBoard):
+    """it.pracuj.pl via the massachusetts JSON gateway."""
+
+    name = "it.pracuj.pl"
+
+    def offers(self) -> Iterator[JobOffer]:
+        for search_url in urls_for(self.name):
+            yield from self._offers_for_query(search_url)
+
+    def _offers_for_query(self, search_url: str) -> Iterator[JobOffer]:
+        params = _translate_url(search_url)
+        page = 1
+        while True:
+            query = params + [("pn", str(page))] + _FIXED_PARAMS
+            listing = http.http_get_json(
+                f"{LISTING_URL}?{urlencode(query, quote_via=quote)}",
+                ttl=http.LISTINGS_TTL,  # listing: fresh within the hour
+            )
+            groups = listing.get("groupedOffers") or []
+            if not groups:
+                return
+            for group in groups:
+                yield from self._offers_from_group(group)
+            page += 1
+
+    def _offers_from_group(self, group: dict) -> Iterator[JobOffer]:
+        # all inner offers of a group share the group's data
+        published_raw = group.get("initialPublicated")
+        published_at = (
+            parse_iso_datetime(published_raw) if published_raw else None
+        )
+        renewed_raw = group.get("lastPublicated")
+        renewed_at = (
+            parse_iso_datetime(renewed_raw)
+            if renewed_raw and renewed_raw != published_raw
+            else None
+        )
+        position_name = group.get("jobTitle") or ""
+        company_name = group.get("companyName") or ""
+        for offer in group.get("offers") or []:
+            job_id = self._offer_id(offer)
+            if job_id is None:
+                continue
+            yield JobOffer(
+                job_id=job_id,
+                jobboard_name=self.name,
+                position_name=position_name,
+                company_name=company_name,
+                url=offer.get("offerAbsoluteUri") or "",
+                published_at=published_at,
+                renewed_at=renewed_at,
+                technology_stack=self._technology_stack(job_id),
+            )
+
+    @staticmethod
+    def _offer_id(offer: dict) -> str | None:
+        partition_id = offer.get("partitionId")
+        if partition_id:
+            return str(partition_id)
+        match = _OFFER_ID_RE.search(offer.get("offerAbsoluteUri") or "")
+        return match.group(1) if match else None
+
+    @staticmethod
+    def _technology_stack(job_id: str) -> list[str]:
+        """Full required+optional technologies — the listing carries only
+        the required subset, so every offer needs a detail fetch (that
+        endpoint is TLS-gated, hence cffi_get_json). An absent
+        technologies-optional section simply means no optional techs."""
+        detail = http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
+        sections = (detail.get("offer") or {}).get("textSections") or []
+        stack: list[str] = []
+        for section in sections:
+            if section.get("sectionType") not in (
+                "technologies-expected",
+                "technologies-optional",
+            ):
+                continue
+            for element in section.get("textElements") or []:
+                name = (
+                    element.get("name") or element.get("plainText")
+                    if isinstance(element, dict)
+                    else element
+                )
+                if name and name not in stack:
+                    stack.append(str(name))
+        return stack

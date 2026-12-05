@@ -1,0 +1,223 @@
+# bulldogjob.pl — scraping reconnaissance
+
+Investigation date: 2026-12-04 (all probes live via plain `curl`, no cookies, no JS). Same-day follow-up (2026-12-04 evening) investigated renewal dates, technology stack, and a GraphQL listing-level date path — see "Listing via the GraphQL API", "Renewal date", and "Technology stack" below.
+
+## How listings/jobs are rendered
+
+- Site is a **Next.js (SSR)** app behind **Cloudflare** (`server: cloudflare`, `cf-cache-status: DYNAMIC`, `cf-ray` headers).
+- Listing URLs like `https://bulldogjob.pl/companies/jobs/s/city,Remote/skills,JavaScript/order,published,desc` return **HTTP 200, `content-type: text/html; charset=utf-8`, ~200–315 KB** of fully server-rendered HTML.
+- All listing data is embedded in the standard Next.js hydration blob:
+
+  ```html
+  <script id="__NEXT_DATA__" type="application/json">{...}</script>
+  ```
+
+  So the site is **not a client-side SPA** for the data we need — no JS execution required. (There is also an Apollo cache in `props.pageProps.__APOLLO_STATE__`, and a public GraphQL endpoint at `https://bulldogjob.pl/graphql` that responds 200 to unauthenticated POSTs. Introspection is disabled (`Field '__schema' doesn't exist on type 'Query'`), **but queries with known field names work fine and return `publishedAt`/`endsAt` per listing node — see "Listing via the GraphQL API" below; that path is now the cheapest source of dates.**)
+- `__NEXT_DATA__` → `props.pageProps` on a listing page contains:
+  - `jobs` — array of job summary objects (see below)
+  - `totalCount` — total matching jobs (int)
+  - `slugState` — `{page, perPage: 50, filters, order}` (echoes the current URL state)
+  - `jobsLocations`, `metaData` (SEO)
+- Job summary object fields (verified example):
+  ```json
+  {
+    "__typename": "Job",
+    "id": "270569-labvantage-expert-luxoft-dxc",
+    "position": "LabVantage Expert",
+    "company": {"__typename": "Company", "name": "Luxoft DXC", "logo": {...}},
+    "city": "",
+    "remote": true,
+    "experienceLevel": "medium",
+    "employmentType": "full_time",
+    "technologyTags": ["JavaScript", "Java", "SQL", "Groovy"],
+    "denominatedSalaryLong": {"money": null, "currency": null, "hidden": false},
+    "contractB2b": false, "contractEmployment": true,
+    "redirectTo": null,
+    "locale": "en"
+  }
+  ```
+- Absolute offer links also appear directly in the SSR HTML as `<a href="https://bulldogjob.pl/companies/jobs/<id>">`, so plain HTML parsing works too — but JSON via `__NEXT_DATA__` is cleaner.
+
+**Important Cloudflare quirk:** the bare paths `https://bulldogjob.pl/` and `https://bulldogjob.pl/companies/jobs` (without the `/s/...` search segments) return **HTTP 403 with `cf-mitigated: challenge`** ("Just a moment..." interstitial) to plain curl, while all `/companies/jobs/s/...` search URLs and all `/companies/jobs/<id>` offer pages return 200 with real content. Always use the `/s/...` search form.
+
+## Pagination (advancing + end detection)
+
+- Server-side pagination, `perPage = 50` (from `slugState`).
+- **Advance by appending a `page,N` segment** to the search URL, before/after other segments:
+  ```
+  https://bulldogjob.pl/companies/jobs/s/city,Remote/order,published,desc/page,2
+  ```
+  Verified: page 2 returns 50 different jobs (first id `269744-...`, adjacent to page 1's last id `269745-...`). A duplicate `order,published,desc` after `page,2` also works (order segments may repeat).
+- `?page=2` query string is **ignored** (stays page 1).
+- **End detection** (verified with `city,Remote`, totalCount = 269):
+  - Page 6 (last): HTTP 200, `jobs` has 19 items (< `perPage` 50).
+  - Page 7 (one past end): **HTTP 200, `jobs: []`** — clean empty set, no error. This is the reliable end signal.
+  - Page 999 (far past end): **HTTP 500** — so don't blindly probe high pages; loop pages while `len(jobs) > 0`, and stop early when `len(jobs) < 50`.
+  - `totalCount` is also present on every page if you prefer computing `ceil(totalCount/50)` up front.
+
+## Filtering
+
+Filters are URL **path segments** under `/companies/jobs/s/`, each shaped `filterName,value(s)`. Verified working:
+
+| Segment | Example | Notes |
+|---|---|---|
+| `city,Remote` | `s/city,Remote/...` | `totalCount: 269`. URL-encoded values work: `city,Krak%C3%B3w` (Kraków) |
+| `skills,JavaScript` | `s/skills,JavaScript/...` | combines with city: Remote+JavaScript → 26 results |
+| `skills,Python` | `s/city,Krak%C3%B3w/skills,Python/...` | Kraków+Python → 147 results |
+| `experienceLevel,senior` | `s/city,Remote/experienceLevel,senior/...` | Remote+senior → 142 results |
+| `order,published,desc` | suffix on any search | sort order; `slugState.order` echoes `{field: "PUBLISHED", direction: "DESC"}` |
+| `page,N` | `s/.../page,2` | pagination, see above |
+
+- Applied filters are echoed in `slugState.filters` (e.g. `{"city": [{"value": "Remote", "label": "Remote"}], "experienceLevel": ["senior"]}`) — useful to verify the server understood your filter.
+- The base example URLs from the search UI already use this form; replicate any other UI filter by copying its segment shape.
+
+## Listing via the GraphQL API (dates at listing level)
+
+**The same `searchJobs` query the SSR pages run is callable directly** — `POST https://bulldogjob.pl/graphql` (no auth, plain curl), and unlike the SSR `jobs[]` summary objects, you can select **`publishedAt` and `endsAt` on every listing node**, eliminating the per-offer fetch for dates:
+
+```graphql
+query($l: LocaleEnum!) {
+  searchJobs(country: "PL", filters: {city: ["Remote"]}, language: $l,
+             order: {direction: DESC, field: PUBLISHED}, page: 1, perPage: 50) {
+    totalCount
+    nodes { id position locale publishedAt endsAt technologyTags
+            mainTechnology roles state }
+  }
+}
+```
+
+with JSON body `{"query": "...", "variables": {"l": "pl"}}`. Verified details:
+
+- **`language` must be passed as a variable** typed `LocaleEnum!` — string literals (`"pl"`) and even enum-looking literals (`PL`) are rejected with `argumentLiteralsIncompatible`. The value `"pl"` inside `variables` works. The `language` argument only affects localized labels, **not** which listings are returned (the node set includes both `pl` and `en` listings regardless).
+- **Filter keys mirror the URL segments** and take arrays: `filters: {city: ["Remote"]}` → totalCount 269 (same as SSR), `filters: {skills: ["JavaScript"]}` → 46, `filters: {experienceLevel: ["senior"]}` → 276, `filters: {city: ["Remote", "Kraków"]}` → 366 (values are real strings; the literal `city:["Remote","Krak\u00f3w"]` JSON-escapes fine). A `company` filter key exists too (totalCount 0 for `"TeamQuest"` — probably wants a slug or `companyIds`; unverified, not needed).
+- **`perPage` is silently capped at 50** (requested 300, got 50). **Pagination end signal: past-end page returns `nodes: []`** (city,Remote page 6 → 19 nodes, page 7 → 0) — same clean-empty-set semantics as the SSR listing.
+- **Node fields verified working at listing level**: `id`, `position`, `publishedAt`, `endsAt` (identical to the offer-page values, same second, on 5/5 sampled offers), `technologyTags` (identical to offer page, 5/5), `mainTechnology`, `roles`, `state`, `locale`, `company { name }` (all returned real values, e.g. `"Luxoft DXC"`).
+- **No renewal-ish field exists on the `Job` type** — schema-level error probes on `lastPublishedAt`, `renewedAt`, `updatedAt`, `refreshedAt`, `createdAt`, `postedAt`, `date`, `firstPublishedAt`, `refreshAt`, `renewed`, `modifiedAt` all return `Field 'X' doesn't exist on type 'Job'` (while `state`, `mainTechnology`, `technologyTags`, `roles` return values, so the probes are meaningful).
+- `order: {direction: ASC, field: PUBLISHED}` also works and gives the **oldest offers first** — handy for whole-board date-distribution inspection.
+- ~30 GraphQL POSTs over a few minutes produced no blocks/challenges (same as SSR requests).
+
+This makes the GraphQL endpoint the **recommended listing source**: one request per 50 offers yields id, position, company name, dates and tags — every `JobOffer` field except `renewed_at` (which does not exist for this host, see next sections) — with the SSR listing + per-offer pages remaining a valid fallback (and still required for full description content).
+
+
+## Extracting required data from a listing (position name, company name, offer URL)
+
+From each element of `props.pageProps.jobs` in the listing page's `__NEXT_DATA__`:
+
+- **Position name**: `position` (e.g. `"LabVantage Expert"`)
+- **Company name**: `company.name` (e.g. `"Luxoft DXC"`)
+- **Offer URL**: constructed from `id`:
+  ```
+  https://bulldogjob.pl/companies/jobs/<id>
+  ```
+  e.g. `id = "270569-labvantage-expert-luxoft-dxc"` → `https://bulldogjob.pl/companies/jobs/270569-labvantage-expert-luxoft-dxc` (verified 200). The same absolute hrefs are also present as `<a href>` in the SSR HTML. `metaData.canonicalUrl` on the offer page confirms this is the canonical form.
+- `redirectTo` is `null` on all sampled offers; treat a non-null `redirectTo` as an external-redirect flag if encountered.
+
+## Extracting job offer content
+
+Fetch the offer URL with plain curl (verified HTTP 200, ~109 KB, SSR). Parse the offer page's `__NEXT_DATA__` → `props.pageProps.data.job`:
+
+- `position` — position name (e.g. `"LabVantage Expert"`)
+- `company.name` — company name; `company.id`, `company.address`, `company.activeOffersCount` also available
+- `metaData.canonicalUrl` — canonical absolute offer URL
+- **Full description (HTML strings)**:
+  - `details` — main job description HTML (`<p>Our client is running a connected-laboratory digitalization program...`)
+  - `requirements` — requirements HTML (`<strong>MUST</strong> <p>Extensive, proven hands-on experience...`)
+  - plus `roles`, `benefits` (empty list here), `workFrom`, `workModes`, `recruitmentProcess`
+- Metadata: `publishedAt` (e.g. `2026-12-04T09:05:08+01:00`), `endsAt`, `experienceLevel`, `employmentType`, `technologyTags`, `remote`, `contractB2b`/`contractEmployment`, `denominatedSalaryLong`, `locale`
+- The same description text is also rendered into the visible SSR HTML (verified `"connected-laboratory"` appears in raw HTML), so HTML scraping is a fallback, but the JSON blob is the cheapest structured source.
+
+## Assessing publication date
+
+- **The SSR listing payload has NO date field.** Re-verified 2026-12-04 with a full recursive key dump of a listing `jobs[]` element and of every `Job`-typed object in the same blob's `__APOLLO_STATE__` cache — the two key sets are identical (`__typename, city, company, contractB2b, contractEmployment, contractOther, denominatedSalaryLong, employmentType, environment, experienceLevel, hiddenBrackets, highlight, id, locale, matchingUserBrackets, position, redirectTo, remote, showSalary, technologyTags`) and contain no `publishedAt`, `createdAt`, `date`, `postedAt`, `lastPublishedAt`, `updatedAt` or any timestamp. A case-insensitive scan of ALL Apollo cache entries for `*at*`/`*date*`/`*publish*`/`*renew*`/`*refresh*`/`*upd*` keys produced only false-positive substring hits (`denominatedSalaryLong`, `jobsLocations` keys). The `order,published,desc` sort signal is server-side only; it is not exposed as a value. **However, the GraphQL `searchJobs` query (see previous section) does return `publishedAt` per listing node — dates do NOT require a per-offer fetch.**
+- **The date is also on the offer page.** In the offer page's `__NEXT_DATA__` → `props.pageProps.data.job`:
+  - **`publishedAt`** — **absolute ISO 8601 timestamp with second precision and timezone offset**. Verified examples:
+    - `"2026-12-04T09:05:08+01:00"` (LabVantage Expert, Luxoft DXC)
+    - `"2026-11-10T09:40:28+01:00"` (Sr Staff JavaScript Developer, Oscilar)
+    - `"2025-10-16T17:53:00+02:00"` (Data Engineer, Accenture Polska — oldest live offer on the board)
+  - Also present: `endsAt` (offer validity end), `state` (`"published"` on all 573 live offers).
+- **JSON-LD fallback (also on the offer page)**: `props.pageProps.metaData.jsonLd` is a schema.org `JobPosting` containing **`"datePosted": "2026-12-04"`** (day-level, no time) and `"validThrough": "2027-01-03"`. `datePosted` matched the date part of `publishedAt` on all 6 verified offers. The same JSON-LD is embedded in the raw HTML and is a robust fallback if the payload shape changes.
+- **Absolute, not relative**: both `publishedAt` and `datePosted` are absolute values — no relative-date conversion needed.
+- **Non-viable fallbacks**: `https://bulldogjob.pl/sitemap.xml` returns **HTTP 403 Cloudflare challenge** ("Just a moment...", `cf-mitigated: challenge`) to plain curl — no `lastmod` available. No `<time>` elements exist in listing or offer SSR HTML.
+- **Semantics of `publishedAt`: first publication of this listing; in-place renewals do NOT reset it.** Whole-board evidence (all 573 live offers enumerated via GraphQL, `order PUBLISHED ASC`):
+  - **12 "evergreen" offers** (Accenture Polska et al.) have `publishedAt` as old as 2025-10-16 (14 months) — yet all their `endsAt` values cluster tightly in the near future (2026-12-13 … 2026-12-28). Fixed-duration packages cannot produce that: the ends of old offers track "now", so `endsAt` keeps being **extended** (rolling renewal) while `publishedAt` stays at the original posting date.
+  - **The standard stock** (~561 offers, all published 2026-11-04 … 2026-12-04) has `endsAt` exactly `publishedAt + 30d` or `+ 60d` (25/25 + 25/25 split in the sampled 50; two package lengths, visible as `2026-12-04T…:xx+01:00` → `2027-01-03T23:59:59+01:00` and → `2027-02-02T23:59:59+01:00`).
+  - **Reposting after expiry appears to create a NEW listing** (new numeric id, new `publishedAt`): the board's 573 live offers span ~14 months, but ~96% were published in the last month and nightly clusters at ~00:25–00:27:xx (dozens of offers per minute, two consecutive nights observed) look like an automated republish/import batch. Same-day pair observed: TeamQuest "Konsultant SAP HCM (PY)" pl-listing `269893-…` (2026-12-03) and "Consultant SAP HCM" en-listing `270546-…` (2026-12-04) are the same job in two languages with separate ids. The republish-reset inference is **not directly verifiable in a single session** (would need cross-run observation); treat the newest `publishedAt` of an id as its publication date regardless.
+- **Practical recipe**: dates come free from the GraphQL `searchJobs` listing (preferred). With the SSR-listing fallback, dates require one offer-page fetch per offer — the offer page fetch is needed anyway for description content, so `publishedAt` costs nothing extra there either. If you need a recency signal *before* fetching, the `order,published,desc` listing order (page 1 = newest first) is a coarse proxy — combined with `publishedAt` you can early-stop paginating when offers become older than your freshness threshold. Note the stream IS ordered by `publishedAt` desc (the sort key is the first-publication date, which renewals don't reset), so the newest-first contract holds without client-side re-sorting.
+
+## Renewal date (`renewed_at`)
+
+**Not obtainable for this host — set `renewed_at = None`.** Live-verified 2026-12-04:
+
+- **Offer page**: full recursive key dump of `props.pageProps.data.job` (~70 fields) contains exactly two date-ish fields — `publishedAt` and `endsAt` — plus `state: "published"`. No `lastPublishedAt`, `renewedAt`, `updatedAt`, `refreshedAt`, `createdAt` or similar. `props.pageProps` top level is only `__APOLLO_STATE__, _sentryBaggage, _sentryTraceData, country, data, defaultLocale, metaData` (`data` has just `job`).
+- **GraphQL schema**: 11 candidate field names probed directly on the `Job` type (`lastPublishedAt`, `renewedAt`, `updatedAt`, `refreshedAt`, `createdAt`, `postedAt`, `date`, `firstPublishedAt`, `refreshAt`, `renewed`, `modifiedAt`) — all answered `Field 'X' doesn't exist on type 'Job'`, so they are absent from the schema itself, not merely unselected by the SSR queries.
+- **Listing side**: no date fields at all (see above).
+- **The renewal mechanic itself is observable but its timestamp is not**: evergreen offers demonstrably get their `endsAt` extended (see publication-date section), but neither the extension moment nor any refresh marker is exposed. Expired-and-reposted offers surface as brand-new listings (new id, fresh `publishedAt`), so the old listing's renewal history is unreachable. Only cross-run observation (an offer id disappearing and an identical company/position reappearing with a new id) could bracket a repost — and that yields a new offer identity anyway, not a `renewed_at` for the same one.
+
+## Technology stack (`technology_stack`)
+
+**Source: `technologyTags` — a flat `list[str]`, identical at listing level and offer level. No offer-page fetch needed.**
+
+- **Listing**: `props.pageProps.jobs[].technologyTags` (SSR blob) or `searchJobs.nodes[].technologyTags` (GraphQL). Examples: `["JavaScript", "Java", "SQL", "Groovy"]` (LabVantage Expert), `["React", "FastAPI", "AWS"]` (Sr Full-stack Engineer), `["SAP HCM", "PY", "ABAP"]` (TeamQuest).
+- **Offer page**: `props.pageProps.data.job.technologyTags` — **verified identical to the listing array on 5/5 sampled offers** (plus the TeamQuest pl/en pair, also identical between the two locale listings). So the offer page adds nothing for this field.
+- **Coverage**: 47/50 sampled Remote listing nodes have non-empty tags; empty arrays occur (3/50) — `technology_stack` may legitimately be `[]`.
+- **Semantics: employer-curated tag list, NO required/optional distinction.** The tags are the board's filter taxonomy chosen by the employer. On 3/3 checked offers every tag also appeared in the free-text `requirements`/`details` HTML — but the free text also mentions additional technologies that are not tagged, so `technologyTags` is a **curated subset, not necessarily the complete stack**. The must-have / nice-to-have distinction exists only in the free-text HTML (`requirements` field, e.g. `<strong>MUST</strong> <p>Extensive, proven hands-on experience…`), which has no structured form anywhere.
+- **Related offer-page-only fields** (both also available via the GraphQL listing, verified): `mainTechnology` — a single string (e.g. `"SAP"`, `"Python"`), **null on 23/50 sampled offers**, and `roles` — role-category labels (e.g. `["ai"]`, `["erp"]`, `["fullstack"]`, `["embedded"]`, `["support"]`), not technology names. Optional: append `mainTechnology` to the stack when non-null and not already covered; `roles` is not tech data.
+
+## Sanity check: pl/en duplicate listings (dedup caveat for `jobboard_id`)
+
+The board hosts **the same job as two listings — one `locale: "pl"`, one `locale: "en"` — with different ids and slightly staggered `publishedAt`**. Verified pair: `269893-konsultant-sap-hcm-py-poznan-teamquest` (pl, 2026-12-03T08:20:38+01:00) vs `270546-consultant-sap-hcm-poznan-teamquest` (en, 2026-12-04T08:21:22+01:00) — same company (TeamQuest), same `technologyTags`, same `mainTechnology`, descriptions are translations of each other. The default listing **mixes both locales in one stream** (page 1 of `city,Remote`: 40 `en` + 10 `pl`), and the GraphQL `language` argument does not filter them out. Consumers should dedup (e.g. on normalized company+position or canonical URL) or pick one locale deliberately, otherwise the same physical offer enters the dataset twice with different `jobboard_id`s.
+
+## Minimal effort approach (recommended recipe with example curl commands)
+
+**Preferred for `JobOffer` fields (dates + tags at listing level)** — POST the GraphQL `searchJobs` query (see "Listing via the GraphQL API" for the query text), one request per 50 offers, stop on empty `nodes`:
+
+   ```bash
+   curl -sS -A "$UA" -X POST "https://bulldogjob.pl/graphql" \
+     -H "Content-Type: application/json" \
+     -d '{"query":"query($l: LocaleEnum!) { searchJobs(country:\"PL\", filters:{city:[\"Remote\"]}, language:$l, order:{direction:DESC, field:PUBLISHED}, page:1, perPage:50) { totalCount nodes { id position locale publishedAt endsAt technologyTags mainTechnology roles state company { name } } } }","variables":{"l":"pl"}}'
+   ```
+
+   Fields per node: `id` → jobboard_id + URL, `position`, `company.name`, `publishedAt` (parse with the usual ISO handler), `technologyTags` → technology_stack; `renewed_at` = None (no field exists). No per-offer fetches needed for any `JobOffer` field. Dedup caveat: pl/en duplicates share one stream (see sanity-check section).
+
+**SSR fallback** (also the required path when full description content is wanted):
+
+1. **List**: fetch search pages with plain curl, parse the `__NEXT_DATA__` JSON with one regex, loop pages until `jobs` is empty:
+
+   ```bash
+   UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+   page=1
+   while : ; do
+     curl -sS -A "$UA" \
+       "https://bulldogjob.pl/companies/jobs/s/city,Remote/order,published,desc/page,${page}" \
+       -o "listing_${page}.html"
+     # extract <script id="__NEXT_DATA__" type="application/json">(.*?)</script>,
+     # read props.pageProps.jobs; break when jobs == [] (or len < 50)
+     page=$((page+1))
+   done
+   ```
+
+2. **Per offer** (fields: `position`, `company.name`, `publishedAt`, `endsAt`, `technologyTags`, `mainTechnology`, `roles`, `details`, `requirements`):
+
+   ```bash
+   curl -sS -A "$UA" \
+     "https://bulldogjob.pl/companies/jobs/270569-labvantage-expert-luxoft-dxc" \
+     -o offer.html
+   # extract __NEXT_DATA__ → props.pageProps.data.job
+   ```
+
+3. Regex for the data blob (works for both listing and offer pages):
+
+   ```python
+   m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
+   data = json.loads(m.group(1))
+   ```
+
+## Anti-bot / effort notes
+
+- **Plain curl succeeds (HTTP 200 + real content) on all search/listing (`/companies/jobs/s/...`) and offer (`/companies/jobs/<id>`) URLs.** No cookies, tokens, or JS needed. Sent only a realistic browser `User-Agent` (default curl UA untested; just keep the browser UA header).
+- **Cloudflare is present** (`server: cloudflare`) and issues a JS challenge (`cf-mitigated: challenge`, 403 "Just a moment...") on `https://bulldogjob.pl/` and `https://bulldogjob.pl/companies/jobs` (bare, non-search paths) — avoid those URLs.
+- No rate-limit headers observed; ~15 requests over a few minutes from one IP produced no blocks or challenges. Behavior under heavy load **unverified** — keep a modest delay between requests and expect Cloudflare could escalate.
+- No login required for listings or offer pages; salary is often hidden (`denominatedSalaryLong.hidden`), irrelevant for content extraction.
+- A public GraphQL endpoint exists (`POST https://bulldogjob.pl/graphql`, 200, no auth); introspection is disabled, but **field-name-driven queries work and are now the recommended listing source** (dates + tags per node, see "Listing via the GraphQL API").
+- Recommended flags: no headless browser, no stealth, no proxy needed for the documented URL shapes.

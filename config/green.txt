@@ -1,0 +1,21 @@
+TypeScript;PHP
+"Type Script";PHP
+TypeScript;Python
+"Type Script";Python
+JavaScript;PHP
+"Java Script";PHP
+JavaScript;Python
+"Java Script";Python
+Backend
+Node|NodeJS
+React|ReactJS|React.js|"React JS"
+Next.js|Nextjs
+NestJS|Nest.js|"Nest JS"
+"Domain-Driven Design"|DDD
+TDD
+Symfony
+GitLab
+SQS
+Linux
+Docker
+PostgreSQL

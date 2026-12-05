@@ -1,0 +1,64 @@
+"""Offer scoring — green keywords up, red keywords down.
+
+Each green.txt/red.txt line is one scoring rule (syntax and matching
+semantics per config/AGENTS.md, parsed by pipeline.filter.rules): a
+line that matches the offer text adds +1 (green) or -1 (red), and a
+line counts once no matter how many of its values appear. The scanned
+text scope matches the filter package: position name, company name and
+every technology.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Iterable, Iterator
+
+from pipeline.dedup import DeduplicatedJobOffer
+from pipeline.filter import KeywordRule, parse_keyword_file
+from pipeline.filter.rules import CONFIG_DIR
+
+GREEN = CONFIG_DIR / "green.txt"
+RED = CONFIG_DIR / "red.txt"
+
+
+def score_texts(offer: DeduplicatedJobOffer) -> list[str]:
+    """Every text field score matching is defined over."""
+    return [offer.position_name, offer.company_name, *offer.technology_stack]
+
+
+class ScoreCalculator:
+    """Scores DeduplicatedJobOffers and yields them best-first.
+
+    Contract:
+    * sort_by_score() consumes the whole input, then lazily yields one
+      DeduplicatedJobOffer per input offer, highest score first — a
+      global order is only known once every offer has been seen, so the
+      generator emits results after scoring finishes
+    * every yielded offer carries its score in the score field
+    * ties keep input (first-occurrence) order — the sort is stable
+    * no offer is dropped: scores can be zero or negative
+    """
+
+    def __init__(
+        self,
+        green_path: Path | None = None,
+        red_path: Path | None = None,
+    ) -> None:
+        self.green_path = green_path if green_path is not None else GREEN
+        self.red_path = red_path if red_path is not None else RED
+        self.green_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.green_path)
+        self.red_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.red_path)
+
+    def score(self, offer: DeduplicatedJobOffer) -> int:
+        """+1 per matching green line, -1 per matching red line."""
+        texts = score_texts(offer)
+        return sum(rule.matches(texts) for rule in self.green_rules) - sum(
+            rule.matches(texts) for rule in self.red_rules
+        )
+
+    def sort_by_score(
+        self, offers: Iterable[DeduplicatedJobOffer]
+    ) -> Iterator[DeduplicatedJobOffer]:
+        """Yield every offer with its score set, highest score first."""
+        scored = (replace(offer, score=self.score(offer)) for offer in offers)
+        yield from sorted(scored, key=lambda offer: offer.score, reverse=True)

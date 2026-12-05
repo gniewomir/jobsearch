@@ -1,0 +1,74 @@
+Java
+Kotlin
+Scala
+.NET
+C#
+ServiceNow
+"Spring Boot"
+Spring
+C++
+C
+Rust
+JUnit
+Maven
+Eclipse
+
+"Power Platform"
+"Power Apps"
+"Power Query"
+"Power Automate"
+"Microsoft Power BI"
+"Power BI"
+
+"React Native"
+
+OutSystems
+
+TensorFlow
+LangChain
+LangGraph
+
+PowerShell
+
+ASIC
+
+Groovy
+
+MATLAB
+
+Synerise
+Genesys
+
+FinOps
+MLOps
+"data mining"
+Parquet
+Pytorch
+
+RAG
+
+KVM
+
+Cybersecurity
+Security
+
+VLAN
+
+Degree
+
+Electron
+
+Databricks
+Snowflake
+Oracle
+PySpark
+Spark
+"Apache Spark"
+Hadoop
+
+"Electrical Engineering"
+"Hardware Testing"
+
+Prince2
+
+Perl

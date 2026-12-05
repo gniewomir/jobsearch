@@ -1,0 +1,13 @@
+Angular
+Vue.js
+Python
+Laravel
+Django
+NoSQL|Mongo|MongoDB
+Kubernetes|K8s
+Azure
+Fullstack|"Full Stack"|"Full-Stack"
+"Google Cloud Platform"|GCP
+"Senior Python"
+Jira|Confluence
+Jenkins

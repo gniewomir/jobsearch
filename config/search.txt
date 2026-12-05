@@ -1,0 +1,99 @@
+# ptc remote
+https://theprotocol.it/filtry/javascript;t/senior,mid;p/zdalna;rw?sort=date
+https://theprotocol.it/filtry/typescript;t/senior,mid;p/zdalna;rw?et=java&et=.net
+https://theprotocol.it/filtry/php;t/senior,mid;p/zdalna;rw?et=java&et=.net
+https://theprotocol.it/filtry/python;t/senior,mid;p/zdalna;rw?et=java&et=.net
+
+# ptc onsite/hybrid from cracov
+https://theprotocol.it/filtry/javascript;t/senior,mid;p/krakow;wp/hybrydowa,stacjonarna;rw?sort=date
+https://theprotocol.it/filtry/typescript;t/senior,mid;p/krakow;wp/hybrydowa,stacjonarna;rw?sort=date
+https://theprotocol.it/filtry/php;t/senior,mid;p/krakow;wp/hybrydowa,stacjonarna;rw?sort=date
+https://theprotocol.it/filtry/python;t/senior,mid;p/krakow;wp/hybrydowa,stacjonarna;rw?sort=date
+
+# jjit
+https://justjoin.it/job-offers/krakow/javascript?published-date=7
+https://justjoin.it/job-offers/krakow/php?published-date=7
+https://justjoin.it/job-offers/krakow/python?published-date=7
+
+# pracuj
+# php
+https://it.pracuj.pl/praca/krakow;wp/ostatnich%207%20dni;p,7?rd=30&wm=home-office%2Cfull-office%2Chybrid&itth=40
+# javascript
+https://it.pracuj.pl/praca/krakow;wp/ostatnich%207%20dni;p,7?rd=30&wm=home-office%2Cfull-office%2Chybrid&itth=33
+# typescript
+https://it.pracuj.pl/praca/krakow;wp/ostatnich%207%20dni;p,7?rd=30&wm=home-office%2Cfull-office%2Chybrid&itth=42
+# python
+https://it.pracuj.pl/praca/krakow;wp/ostatnich%207%20dni;p,7?rd=30&wm=home-office%2Cfull-office%2Chybrid&itth=37
+
+# nfj
+# cracow
+https://nofluffjobs.com/pl/krakow/TypeScript?sort=newest&criteria=seniority%3Dmid,senior
+https://nofluffjobs.com/pl/krakow/JavaScript?sort=newest&criteria=seniority%3Dmid,senior
+https://nofluffjobs.com/pl/krakow/Python?sort=newest&criteria=seniority%3Dmid,senior
+https://nofluffjobs.com/pl/krakow/PHP?sort=newest&criteria=seniority%3Dmid,senior
+
+# cracow, remote, hybrid
+https://nofluffjobs.com/pl/praca-zdalna/TypeScript?sort=newest&criteria=city%3Dhybrid,krakow%20%20seniority%3Dmid,senior
+https://nofluffjobs.com/pl/praca-zdalna/JavaScript?sort=newest&criteria=city%3Dhybrid,krakow%20%20seniority%3Dmid,senior
+https://nofluffjobs.com/pl/praca-zdalna/Python?sort=newest&criteria=city%3Dhybrid,krakow%20%20seniority%3Dmid,senior
+https://nofluffjobs.com/pl/praca-zdalna/PHP?sort=newest&criteria=city%3Dhybrid,krakow%20%20seniority%3Dmid,senior
+
+
+# javascript
+# cracow
+https://czyjesteldorado.pl/search?postedWithin=7d&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=JavaScript&sort=newest
+# cracow - hybrid
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=hybrid&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=JavaScript&sort=newest
+# remote
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=remote&seniority%5B%5D=senior&seniority%5B%5D=mid&tag%5B%5D=JavaScript&sort=newest
+
+# typescript
+# cracow
+https://czyjesteldorado.pl/search?postedWithin=7d&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=TypeScript&sort=newest
+# cracow - hybrid
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=hybrid&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=TypeScript&sort=newest
+# remote
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=remote&seniority%5B%5D=senior&seniority%5B%5D=mid&tag%5B%5D=TypeScript&sort=newest
+
+# php
+# cracow
+https://czyjesteldorado.pl/search?postedWithin=7d&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=PHP&sort=newest
+# cracow - hybrid
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=hybrid&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=PHP&sort=newest
+# remote
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=remote&seniority%5B%5D=senior&seniority%5B%5D=mid&tag%5B%5D=PHP&sort=newest
+
+# python
+# cracow
+https://czyjesteldorado.pl/search?postedWithin=7d&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=Python&sort=newest
+# cracow - hybrid
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=hybrid&seniority%5B%5D=senior&seniority%5B%5D=mid&city%5B%5D=Krak%C3%B3w&tag%5B%5D=Python&sort=newest
+# remote
+https://czyjesteldorado.pl/search?postedWithin=7d&workMode%5B%5D=remote&seniority%5B%5D=senior&seniority%5B%5D=mid&tag%5B%5D=Python&sort=newest
+
+# js 
+https://solid.jobs/offers/it;categories=Programista;subcategories=JavaScript;experiences=Regular,Senior;remotePossible=Zdalnie
+https://solid.jobs/offers/it;categories=Programista;subcategories=JavaScript;experiences=Regular,Senior;remotePossible=Hybrydowo,Stacjonarnie;cities=Krak%C3%B3w
+
+# php 
+https://solid.jobs/offers/it;categories=Programista;subcategories=PHP;experiences=Regular,Senior;remotePossible=Zdalnie
+https://solid.jobs/offers/it;categories=Programista;subcategories=PHP;experiences=Regular,Senior;remotePossible=Hybrydowo,Stacjonarnie;cities=Krak%C3%B3w
+
+# ts 
+https://solid.jobs/offers/it;categories=Programista;subcategories=TypeScript;experiences=Regular,Senior;remotePossible=Zdalnie
+https://solid.jobs/offers/it;categories=Programista;subcategories=TypeScript;experiences=Regular,Senior;remotePossible=Hybrydowo,Stacjonarnie;cities=Krak%C3%B3w
+
+# python
+https://solid.jobs/offers/it;categories=Programista;subcategories=Python;experiences=Regular,Senior;remotePossible=Zdalnie
+https://solid.jobs/offers/it;categories=Programista;subcategories=Python;experiences=Regular,Senior;remotePossible=Hybrydowo,Stacjonarnie;cities=Krak%C3%B3w
+
+# buldogjobs
+https://bulldogjob.pl/companies/jobs/s/city,Remote/skills,JavaScript/order,published,desc
+https://bulldogjob.pl/companies/jobs/s/city,Remote/skills,TypeScript/order,published,desc
+https://bulldogjob.pl/companies/jobs/s/city,Remote/skills,PHP/order,published,desc
+https://bulldogjob.pl/companies/jobs/s/city,Remote/skills,Python/order,published,desc
+
+https://bulldogjob.pl/companies/jobs/s/city,Kraków/skills,JavaScript/order,published,desc
+https://bulldogjob.pl/companies/jobs/s/city,Kraków/skills,TypeScript/order,published,desc
+https://bulldogjob.pl/companies/jobs/s/city,Kraków/skills,PHP/order,published,desc
+https://bulldogjob.pl/companies/jobs/s/city,Kraków/skills,Python/order,published,desc
