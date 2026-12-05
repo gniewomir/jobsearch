@@ -1,0 +1,57 @@
+"""Simplistic forward-only migrations.
+
+Each migration is a numbered .sql file in migrations/ (001_init.sql,
+002_add_offers.sql, ...). Applied versions are recorded in the
+schema_migrations table — never edit an already-applied migration,
+add a new one instead. No down-migrations. A migration runs at most
+once, in a single transaction (its SQL plus the version insert are
+committed together or not at all).
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+
+def _discover() -> list[tuple[int, str, Path]]:
+    """(version, name, path) per migration file; duplicate versions are fatal."""
+    found: dict[int, tuple[str, Path]] = {}
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        version_s, _, name = path.stem.partition("_")
+        try:
+            version = int(version_s)
+        except ValueError:
+            raise RuntimeError(f"migration file must start with a number: {path}") from None
+        if version in found:
+            raise RuntimeError(f"duplicate migration version {version:03d}")
+        found[version] = (name, path)
+    return [(version, *found[version]) for version in sorted(found)]
+
+
+def apply_migrations(conn: sqlite3.Connection) -> None:
+    """Create schema_migrations and apply every pending migration in order."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations ("
+        " version INTEGER PRIMARY KEY,"
+        " name TEXT NOT NULL,"
+        " applied_at REAL NOT NULL)"
+    )
+    conn.commit()
+    applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+    for version, name, path in _discover():
+        if version in applied:
+            continue
+        sql = path.read_text(encoding="utf-8")
+        # executescript() commits any open transaction before running,
+        # so the transaction is spelled out inside the script itself.
+        conn.executescript(
+            "BEGIN;\n"
+            f"{sql}\n"
+            "INSERT INTO schema_migrations (version, name, applied_at)\n"
+            f"VALUES ({version}, '{name}', {time.time()});\n"
+            "COMMIT;"
+        )
+        print(f"[db] applied migration {version:03d}_{name}", flush=True)

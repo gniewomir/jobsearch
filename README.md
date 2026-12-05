@@ -23,6 +23,16 @@ uv sync            # or: pip install curl-cffi>=0.17.0 typer
 Only offers whose publication/renewal date falls within the target day are
 kept. The output file `data/<YYYY-MM-DD>.txt` is overwritten on every run.
 
+## Storage
+
+HTTP responses are cached in `data/jobsearch.db` (SQLite, gitignored) so
+repeat runs don't re-fetch unchanged pages. The database is created and
+migrated automatically on first use. To wipe the cache:
+
+```bash
+./run.sh cache-clear
+```
+
 ## How to configure
 
 All configuration lives in `config/`.

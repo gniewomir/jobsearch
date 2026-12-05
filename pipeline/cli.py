@@ -22,6 +22,7 @@ All decisions live here (boards only supply data, newest first):
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Optional
@@ -30,6 +31,7 @@ from zoneinfo import ZoneInfo
 import typer
 
 from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
+from pipeline.db import HttpCacheRepository, ensure_db
 from pipeline.filter import BlacklistCompany, BlacklistTech, BlacklistTitle, Whitelist
 from pipeline.jobboards import BOARDS, JobOffer
 from pipeline.scoring import ScoreCalculator
@@ -61,6 +63,14 @@ def pipeline_command(
     if target > today():
         raise typer.BadParameter(f"{target.isoformat()} is in the future")
     run_pipeline(target)
+
+
+@app.command(name="cache-clear")
+def cache_clear_command() -> None:
+    """Delete all cached HTTP responses."""
+    with closing(ensure_db()) as conn:
+        removed = HttpCacheRepository(conn).clear()
+    print(f"[db] removed {removed} cached http responses", flush=True)
 
 
 def is_outside_target_day(offer: JobOffer, day: date) -> bool:

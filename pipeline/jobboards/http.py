@@ -8,14 +8,14 @@ the throttle (observed on czyjesteldorado.pl).
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
-import os
+import sqlite3
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+
+from pipeline.db import HttpCacheRepository, ensure_db
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -27,7 +27,7 @@ _RETRIES = 3
 _RETRY_DELAYS = (5, 10, 20)  # seconds; Retry-After header wins when numeric
 _last_request_at = float("-inf")
 
-# -- on-disk response cache ---------------------------------------------
+# -- HTTP response cache (SQLite) ---------------------------------------
 # Successful responses are cached so repeat runs don't re-fetch what we
 # already know (offer details dominate traffic and barely change).
 # Keyed by method+url+body only: auth headers (csrf tokens, cookies)
@@ -40,7 +40,16 @@ _last_request_at = float("-inf")
 #   hour is the longest staleness the scrape tolerates there.
 DEFAULT_TTL = 14 * 24 * 3600.0  # seconds — offer details: two weeks
 LISTINGS_TTL = 3600.0  # seconds — listings: one hour
-_CACHE_DIR = Path(__file__).resolve().parents[2] / ".http_cache"
+
+_repository: HttpCacheRepository | None = None
+
+
+def _cache() -> HttpCacheRepository:
+    """Lazily open the cache db — created and migrated on first use."""
+    global _repository
+    if _repository is None:
+        _repository = HttpCacheRepository(ensure_db())
+    return _repository
 
 
 def _cache_key(method: str, url: str, body: bytes | None) -> str:
@@ -54,34 +63,19 @@ def _cache_key(method: str, url: str, body: bytes | None) -> str:
 def _cache_load(key: str, ttl: float):
     """Return (status, body) for a fresh cache entry, else None.
 
-    Expired entries are deleted on sight; unreadable/partial entries
-    (e.g. two runs writing at once) count as a miss."""
-    path = _CACHE_DIR / f"{key}.json"
+    Expired entries are deleted on sight. Best-effort — db failures
+    never break a run, they just count as a miss."""
     try:
-        entry = json.loads(path.read_text(encoding="utf-8"))
-        if time.time() - entry["stored_at"] > ttl:
-            path.unlink(missing_ok=True)
-            return None
-        return entry["status"], base64.b64decode(entry["body"])
-    except (OSError, ValueError, KeyError):
+        return _cache().get(key, ttl)
+    except sqlite3.Error:
         return None
 
 
-def _cache_store(key: str, status: int, body: bytes) -> None:
+def _cache_store(key: str, method: str, url: str, status: int, body: bytes) -> None:
     """Persist a response; best-effort — cache failures never break a run."""
     try:
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        path = _CACHE_DIR / f"{key}.json"
-        tmp = path.with_name(f"{key}.{os.getpid()}.tmp")
-        tmp.write_text(
-            json.dumps({
-                "stored_at": time.time(), "status": status,
-                "body": base64.b64encode(body).decode("ascii"),
-            }),
-            encoding="utf-8",
-        )
-        tmp.rename(path)  # atomic swap: concurrent runs can't corrupt reads
-    except OSError:
+        _cache().put(key, method, url, status, body)
+    except sqlite3.Error:
         pass
 
 
@@ -143,7 +137,7 @@ def _request(
                 data = resp.read()
                 _log_response(method, url, resp.status)
                 if key is not None:
-                    _cache_store(key, resp.status, data)
+                    _cache_store(key, method, url, resp.status, data)
                 return data, resp.headers
         except urllib.error.HTTPError as exc:
             _log_response(method, url, exc.code, exc.read())
@@ -252,7 +246,7 @@ def _cffi_get_cached(
         timeout=timeout,
     )[1]
     if key is not None:
-        _cache_store(key, 200, data)
+        _cache_store(key, "GET", url, 200, data)
     return data
 
 
