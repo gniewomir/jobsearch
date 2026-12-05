@@ -1,22 +1,30 @@
-"""Tiny stdlib-only HTTP helpers shared by board modules.
+"""Async HTTP helpers shared by board modules — one thread, one event
+loop (docs/adr/0001: asyncio + httpx, no multithreading).
 
-Polite per-host throttle between requests — one thread only (see
-docs/adr/0001): each host keeps its own pace, so boards can later be
-scraped as concurrent asyncio tasks without pacing against one
-another. urllib suffices: none of the boards TLS-fingerprint-gate
-the endpoints we use (see docs/hosts/*.md). Transient throttling
-(HTTP 429/503) is retried with backoff — bursty multi-query runs
-can trip it even under the throttle (observed on czyjesteldorado.pl).
+Polite per-host throttle between requests: each host keeps its own
+pace, so boards scraped as concurrent asyncio tasks never pace against
+one another. Requests use a fresh short-lived httpx client per call —
+stateless like urllib was (no cookie jar leaking between boards), and
+keep-alive pooling would buy nothing under a 1.3 s per-host throttle.
+TLS-fingerprint-gated endpoints (it.pracuj.pl, theprotocol.it detail
+fetches) go through curl_cffi's AsyncSession with Chrome impersonation.
+Transient throttling (HTTP 429/503) is retried with backoff — bursty
+multi-query runs can trip it even under the throttle (observed on
+czyjesteldorado.pl).
+
+The SQLite response cache stays synchronous by design (ADR 0001):
+writes are always serial and orders of magnitude cheaper than http io.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
 import time
-import urllib.error
-import urllib.request
 from urllib.parse import urlsplit
+
+import httpx
 
 from pipeline.db import HttpCacheRepository, ensure_db
 
@@ -29,12 +37,11 @@ _REQUEST_DELAY = 1.3  # seconds between consecutive requests to the same host
 _RETRIES = 3
 _RETRY_DELAYS = (5, 10, 20)  # seconds; Retry-After header wins when numeric
 
-# monotonic timestamp of the last request per host — paces each
-# host independently, so concurrent boards (asyncio tasks, per
-# docs/adr/0001) never pace-limit one another; traffic to one host
-# from several boards is still merged: keyed by hostname, not by
-# board.
-_last_request_per_host: dict[str, float] = {}
+# monotonic time when each host may be hit next. Concurrent tasks
+# *reserve* a slot before sleeping, so overlapping requests to one
+# host still land _REQUEST_DELAY apart; traffic to one host from
+# several boards is merged: keyed by hostname, not by board.
+_next_slot_per_host: dict[str, float] = {}
 
 # -- HTTP response cache (SQLite) ---------------------------------------
 # Successful responses are cached so repeat runs don't re-fetch what we
@@ -88,19 +95,22 @@ def _cache_store(key: str, method: str, url: str, status: int, body: bytes) -> N
         pass
 
 
-def _throttle_host(url: str) -> None:
-    """Sleep until `url`'s host may be hit again, then stamp the slot."""
+async def _throttle_host(url: str) -> None:
+    """Reserve the next request slot for `url`'s host and sleep until it.
+
+    Slot reservation (not a last-request stamp) is what makes this
+    safe under concurrency: each awaiting task gets a distinct slot
+    _REQUEST_DELAY apart even if several wake at once."""
     key = urlsplit(url).hostname or url
-    wait = _REQUEST_DELAY - (
-        time.monotonic() - _last_request_per_host.get(key, float("-inf"))
-    )
-    if wait > 0:
-        time.sleep(wait)
-    _last_request_per_host[key] = time.monotonic()
+    now = time.monotonic()
+    slot = max(_next_slot_per_host.get(key, 0.0), now)
+    _next_slot_per_host[key] = slot + _REQUEST_DELAY
+    if slot > now:
+        await asyncio.sleep(slot - now)
 
 
-def _retry_delay(attempt: int, exc: urllib.error.HTTPError) -> float:
-    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+def _retry_delay(attempt: int, response: httpx.Response) -> float:
+    retry_after = response.headers.get("Retry-After")
     if retry_after and retry_after.strip().isdigit():
         return min(float(retry_after), 60.0)
     return float(_RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)])
@@ -121,7 +131,7 @@ def _log_response(
         print(f"[http] error body: {text}{more}", flush=True)
 
 
-def _request(
+async def _request(
     url: str,
     *,
     method: str = "GET",
@@ -137,57 +147,61 @@ def _request(
             status, data = cached
             _log_response(method, url, status, cache=True)
             return data, None  # response headers aren't cached
-    _throttle_host(url)
+    await _throttle_host(url)
     hdrs = {"User-Agent": USER_AGENT}
     if headers:
         hdrs.update(headers)
-    req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
     for attempt in range(_RETRIES + 1):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = resp.read()
-                _log_response(method, url, resp.status)
-                if key is not None:
-                    _cache_store(key, method, url, resp.status, data)
-                return data, resp.headers
-        except urllib.error.HTTPError as exc:
-            _log_response(method, url, exc.code, exc.read())
-            if exc.code not in (429, 503) or attempt == _RETRIES:
-                raise
-            time.sleep(_retry_delay(attempt, exc))
-        except urllib.error.URLError as exc:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.request(
+                    method, url, content=body, headers=hdrs
+                )
+        except httpx.TransportError as exc:
             # network-level failure (timeout, DNS, ...) — no status code
             print(f"[http] ERR {method} {url} -> {exc}", flush=True)
             raise
+        if resp.status_code in (429, 503) and attempt < _RETRIES:
+            _log_response(method, url, resp.status_code, resp.content)
+            await asyncio.sleep(_retry_delay(attempt, resp))
+            continue
+        _log_response(
+            method, url, resp.status_code,
+            resp.content if resp.status_code >= 400 else None,
+        )
+        resp.raise_for_status()
+        if key is not None:
+            _cache_store(key, method, url, resp.status_code, resp.content)
+        return resp.content, resp.headers
 
 
-def http_get(
+async def http_get(
     url: str, headers: dict | None = None, timeout: int = 30,
     ttl: float = DEFAULT_TTL,
 ) -> bytes:
-    body, _ = _request(url, headers=headers, timeout=timeout, ttl=ttl)
+    body, _ = await _request(url, headers=headers, timeout=timeout, ttl=ttl)
     return body
 
 
-def http_get_with_headers(
+async def http_get_with_headers(
     url: str, headers: dict | None = None, timeout: int = 30,
 ):
     """GET returning (body_bytes, response_headers) — for cookie flows.
 
     Never cached (ttl=0): the response headers (Set-Cookie) are the
     payload and must come from the live server."""
-    return _request(url, headers=headers, timeout=timeout, ttl=0)
+    return await _request(url, headers=headers, timeout=timeout, ttl=0)
 
 
-def http_get_json(
+async def http_get_json(
     url: str, headers: dict | None = None, timeout: int = 30,
     ttl: float = DEFAULT_TTL,
 ):
-    body, _ = _request(url, headers=headers, timeout=timeout, ttl=ttl)
+    body, _ = await _request(url, headers=headers, timeout=timeout, ttl=ttl)
     return json.loads(body)
 
 
-def http_post_json(
+async def http_post_json(
     url: str,
     payload,
     headers: dict | None = None,
@@ -198,14 +212,14 @@ def http_post_json(
     hdrs = {"Content-Type": "application/json"}
     if headers:
         hdrs.update(headers)
-    body, _ = _request(
+    body, _ = await _request(
         url, method="POST", body=json.dumps(payload).encode("utf-8"),
         headers=hdrs, timeout=timeout, ttl=ttl,
     )
     return json.loads(body)
 
 
-def _cffi_fetch(
+async def _cffi_fetch(
     url: str, *, headers: dict, timeout: int,
 ) -> tuple[int, bytes]:
     """GET via curl_cffi with Chrome TLS impersonation; returns
@@ -215,21 +229,22 @@ def _cffi_fetch(
     a cache miss without the module installed must not surface as a
     bare ModuleNotFoundError."""
     try:
-        from curl_cffi import requests as cffi_requests
+        from curl_cffi.requests import AsyncSession
     except ImportError as exc:
         raise RuntimeError(
             "curl_cffi is not installed in this interpreter but is "
             f"needed now (TLS-gated fetch: {url}). Run via "
-"`uv run python -m pipeline pipeline` (venv has it per "
+            "`uv run python -m pipeline pipeline` (venv has it per "
             "pyproject.toml) "
             "or: pip install curl-cffi"
         ) from exc
 
     for attempt in range(_RETRIES + 1):
-        _throttle_host(url)
-        resp = cffi_requests.get(
-            url, headers=headers, timeout=timeout, impersonate="chrome"
-        )
+        await _throttle_host(url)
+        async with AsyncSession() as session:
+            resp = await session.get(
+                url, headers=headers, timeout=timeout, impersonate="chrome"
+            )
         _log_response(
             "GET", url, resp.status_code,
             resp.content if resp.status_code >= 400 else None,
@@ -239,10 +254,10 @@ def _cffi_fetch(
             return resp.status_code, resp.content
         if attempt == _RETRIES:
             resp.raise_for_status()  # final retry failed: surface the error
-        time.sleep(_RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)])
+        await asyncio.sleep(_RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)])
 
 
-def _cffi_get_cached(
+async def _cffi_get_cached(
     url: str, headers: dict | None, timeout: int, ttl: float,
 ) -> bytes:
     """curl_cffi GET honoring the on-disk cache (same policy as _request)."""
@@ -252,16 +267,16 @@ def _cffi_get_cached(
         if cached is not None:
             _log_response("GET", url, cached[0], cache=True)
             return cached[1]
-    data = _cffi_fetch(
+    data = (await _cffi_fetch(
         url, headers={"User-Agent": USER_AGENT, **(headers or {})},
         timeout=timeout,
-    )[1]
+    ))[1]
     if key is not None:
         _cache_store(key, "GET", url, 200, data)
     return data
 
 
-def cffi_get_json(
+async def cffi_get_json(
     url: str, headers: dict | None = None, timeout: int = 30,
     ttl: float = DEFAULT_TTL,
 ):
@@ -270,17 +285,17 @@ def cffi_get_json(
     For TLS-fingerprint-gated endpoints (it.pracuj.pl /offer/{id}/composed;
     also the fallback if theprotocol.it trips its transient Cloudflare-1010
     browser-signature ban on detail fetches). Shares the throttle and
-    429/503 retry policy with the urllib helpers above.
+    429/503 retry policy with the httpx helpers above.
     """
-    return json.loads(_cffi_get_cached(url, headers, timeout, ttl))
+    return json.loads(await _cffi_get_cached(url, headers, timeout, ttl))
 
 
-def cffi_get_text(
+async def cffi_get_text(
     url: str, headers: dict | None = None, timeout: int = 30,
     ttl: float = DEFAULT_TTL,
 ) -> str:
     """curl_cffi GET returning the decoded body as text — for
     Cloudflare-gated HTML pages (it.pracuj.pl SSR slug resolution)."""
-    return _cffi_get_cached(url, headers, timeout, ttl).decode(
+    return (await _cffi_get_cached(url, headers, timeout, ttl)).decode(
         "utf-8", "replace"
     )

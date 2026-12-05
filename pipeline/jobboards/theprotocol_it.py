@@ -18,8 +18,9 @@ backend lives on the unchallenged `apus-api.theprotocol.it` host
 from __future__ import annotations
 
 import re
-from urllib.error import HTTPError
 from urllib.parse import parse_qsl, unquote, urlsplit
+
+import httpx
 
 from . import http
 from .base import JobBoard, JobOffer, parse_iso_datetime
@@ -96,11 +97,11 @@ class TheProtocolIt(JobBoard):
 
     # -- antiforgery ---------------------------------------------------
 
-    def _refresh_csrf(self) -> None:
+    async def _refresh_csrf(self) -> None:
         """GET /csrf-token and remember the antiforgery pair."""
-        _, headers = http.http_get_with_headers(CSRF_URL)
+        _, headers = await http.http_get_with_headers(CSRF_URL)
         cookies = {}
-        for set_cookie in headers.get_all("Set-Cookie") or []:
+        for set_cookie in headers.get_list("Set-Cookie"):
             first = set_cookie.split(";", 1)[0]
             if "=" in first:
                 cookie_name, value = first.split("=", 1)
@@ -204,7 +205,7 @@ class TheProtocolIt(JobBoard):
 
     # -- API calls -------------------------------------------------------
 
-    def _search_page(self, body: dict, page_number: int) -> dict:
+    async def _search_page(self, body: dict, page_number: int) -> dict:
         """POST one _search page; a 401 means stale antiforgery — refresh
         the CSRF pair and retry once, then raise.
 
@@ -217,54 +218,57 @@ class TheProtocolIt(JobBoard):
             f"{SEARCH_URL}?pageNumber={page_number}&pageSize={PAGE_SIZE}"
         )
         if self._cookie is None:
-            self._refresh_csrf()
+            await self._refresh_csrf()
         try:
-            return http.http_post_json(
+            return await http.http_post_json(
                 url, body, headers=self._search_headers(),
                 ttl=http.LISTINGS_TTL,
             )
-        except HTTPError as exc:
-            if exc.code != 401:
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401:
                 raise
-            self._refresh_csrf()
-            return http.http_post_json(
+            await self._refresh_csrf()
+            return await http.http_post_json(
                 url, body, headers=self._search_headers(),
                 ttl=http.LISTINGS_TTL,
             )
 
     @staticmethod
-    def _offer_detail(offer_id: str) -> dict:
+    async def _offer_detail(offer_id: str) -> dict:
         """GET /offers/{id} (no cookies). Cloudflare's transient 1010
         browser-signature ban (403) falls back to Chrome-impersonated
         curl_cffi — documented behavior for detail fetches."""
         url = OFFER_URL_TEMPLATE.format(offer_id)
         try:
-            return http.http_get_json(url)
-        except HTTPError as exc:
-            if exc.code != 403 or b"error code: 1010" not in exc.read():
+            return await http.http_get_json(url)
+        except httpx.HTTPStatusError as exc:
+            if (
+                exc.response.status_code != 403
+                or b"error code: 1010" not in exc.response.content
+            ):
                 raise
-            return http.cffi_get_json(url)
+            return await http.cffi_get_json(url)
 
     # -- JobBoard --------------------------------------------------------
 
-    def offers(self):
+    async def offers(self):
         for url in urls_for(self.name):
             body = self._filter_body(url)
             page_number = 1
             while True:
-                page = self._search_page(body, page_number)
+                page = await self._search_page(body, page_number)
                 page_offers = page.get("offers") or []
                 if not page_offers:
                     break
                 for listing in page_offers:
-                    yield self._to_job_offer(listing)
+                    yield await self._to_job_offer(listing)
                 if page_number >= (page.get("page") or {}).get("count", 0):
                     break
                 page_number += 1
 
     @classmethod
-    def _to_job_offer(cls, listing: dict) -> JobOffer:
-        detail = cls._offer_detail(listing["id"])
+    async def _to_job_offer(cls, listing: dict) -> JobOffer:
+        detail = await cls._offer_detail(listing["id"])
         technologies = detail.get("technologies") or {}
         technology_stack = [
             entry["name"]

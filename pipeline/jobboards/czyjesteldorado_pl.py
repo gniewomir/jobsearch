@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Iterator
+from typing import AsyncIterator
 
 from . import http
 from .base import JobBoard, JobOffer, parse_epoch
@@ -134,16 +134,17 @@ class CzyJestEldorado(JobBoard):
 
     name = "czyjesteldorado.pl"
 
-    def offers(self) -> Iterator[JobOffer]:
+    async def offers(self) -> AsyncIterator[JobOffer]:
         for search_url in urls_for(self.name):
-            yield from self._offers_for_query(search_url)
+            async for offer in self._offers_for_query(search_url):
+                yield offer
 
-    def _offers_for_query(self, search_url: str) -> Iterator[JobOffer]:
+    async def _offers_for_query(self, search_url: str) -> AsyncIterator[JobOffer]:
         page = 1
         while True:
-            html = http.http_get(
+            html = (await http.http_get(
                 f"{search_url}&page={page}", ttl=http.LISTINGS_TTL,
-            ).decode("utf-8")  # listing: fresh within the hour
+            )).decode("utf-8")  # listing: fresh within the hour
             payload = _flight_payload(html)
             jobs = _job_objects(payload)
             for job in jobs:

@@ -23,6 +23,7 @@ All decisions live here (boards only supply data, newest first):
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import closing
 from datetime import date, datetime, timedelta
@@ -35,7 +36,7 @@ import typer
 from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
 from pipeline.db import HttpCacheRepository, ensure_db
 from pipeline.filter import BlacklistCompany, BlacklistTech, BlacklistTitle, Whitelist
-from pipeline.jobboards import BOARDS, JobOffer
+from pipeline.jobboards import BOARDS, JobBoard, JobOffer
 from pipeline.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -84,7 +85,7 @@ def pipeline_command(
 ) -> None:
     """Scrape offers from the target period into data/ (overwrites the output file)."""
     start, end = resolve_target(day)
-    run_pipeline(start, end)
+    asyncio.run(run_pipeline(start, end))
 
 
 @app.command(name="cache-clear")
@@ -111,7 +112,7 @@ def ensure_key_and_increment(stats: dict[str, int], key: str) -> int:
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
 
-def run_pipeline(start: date, end: date) -> int:
+async def run_pipeline(start: date, end: date) -> int:
     now = datetime.now(WARSAW)
     period = (
         f"{start.isoformat()}" if start == end else f"{start.isoformat()}-{end.isoformat()}"
@@ -121,29 +122,43 @@ def run_pipeline(start: date, end: date) -> int:
     deduplicator = OfferDeduplicator()
     score_calculator = ScoreCalculator()
 
-    stats = {}
-    accepted: list[JobOffer] = []
+    stats: dict[str, int] = {}
 
-    # Loop 1: scrape and filter — collect the offers that pass.
-    for board_cls in BOARDS:
+    async def scrape_board(board_cls: type[JobBoard]) -> tuple[dict[str, int], list[JobOffer]]:
+        """Scrape one board to completion: filter, count, and return
+        (per-board stats, accepted offers) — within-board order is
+        preserved; concurrent boards never touch shared state."""
         board = board_cls()
-        for offer in board.offers():
+        board_stats: dict[str, int] = {}
+        board_accepted: list[JobOffer] = []
+        async for offer in board.offers():
             if is_outside_target_period(offer, start, end):
-                ensure_key_and_increment(stats, "skipped_outside_period")
-                ensure_key_and_increment(stats, f"skipped_outside_period_{board.name}")
+                ensure_key_and_increment(board_stats, "skipped_outside_period")
+                ensure_key_and_increment(board_stats, f"skipped_outside_period_{board.name}")
                 continue
-            ensure_key_and_increment(stats, "found")
-            ensure_key_and_increment(stats, f"found_{board.name}")
+            ensure_key_and_increment(board_stats, "found")
+            ensure_key_and_increment(board_stats, f"found_{board.name}")
 
             failing = [spec for spec in specs if not spec.is_satisfied_by(offer)]
             if failing:
                 for spec in failing:
-                    ensure_key_and_increment(stats, f"skipped_{spec.name}")
-                    ensure_key_and_increment(stats, f"skipped_{spec.name}_{board.name}")
+                    ensure_key_and_increment(board_stats, f"skipped_{spec.name}")
+                    ensure_key_and_increment(board_stats, f"skipped_{spec.name}_{board.name}")
                 continue
 
-            accepted.append(offer)
+            board_accepted.append(offer)
         log_message(f"[{board.name}] done")
+        return board_stats, board_accepted
+
+    # Loop 1: scrape and filter — all boards concurrently on one thread
+    # (asyncio, docs/adr/0001), then merged in BOARDS order so that
+    # downstream dedup/output stay deterministic.
+    results = await asyncio.gather(*(scrape_board(board_cls) for board_cls in BOARDS))
+    accepted: list[JobOffer] = []
+    for board_stats, board_accepted in results:
+        for key, value in board_stats.items():
+            stats[key] = stats.get(key, 0) + value
+        accepted.extend(board_accepted)
 
     # Loop 2: deduplicate the accepted offers.
     deduplicated: list[DeduplicatedJobOffer] = []

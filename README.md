@@ -7,17 +7,17 @@ scores, and writes the results to `data/<YYYY-MM-DD>.txt` (best score first).
 
 ## How to run
 
-Requires Python >= 3.14.
+Requires Python >= 3.14 and uv.
 
 ```bash
-# install dependencies (curl-cffi, typer)
-uv sync            # or: pip install curl-cffi>=0.17.0 typer
+# scrape today's offers
+./run.sh pipeline
 
-# scrape today's offers (Europe/Warsaw)
-./run.sh pipeline             # or: uv run jobsearch pipeline
+# scrape last 7 days offers
+./run.sh pipeline week
 
 # scrape a specific day
-./run.sh pipeline 2026-12-04  # or: uv run jobsearch pipeline 2026-12-04
+./run.sh pipeline 2026-12-04
 ```
 
 Only offers whose publication/renewal date falls within the target day are

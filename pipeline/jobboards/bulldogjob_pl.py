@@ -29,7 +29,7 @@ fetches are needed. See docs/hosts/bulldogjob.pl.md for verified recon:
 from __future__ import annotations
 
 import json
-from typing import Iterator
+from typing import AsyncIterator
 from urllib.parse import unquote, urlsplit
 
 from . import http
@@ -98,16 +98,17 @@ def _filters_from_url(url: str) -> dict[str, list[str]]:
 class BulldogJob(JobBoard):
     name = "bulldogjob.pl"
 
-    def offers(self) -> Iterator[JobOffer]:
+    async def offers(self) -> AsyncIterator[JobOffer]:
         for url in urls_for(self.name):
-            yield from self._offers_for_query(url)
+            async for offer in self._offers_for_query(url):
+                yield offer
 
-    def _offers_for_query(self, url: str) -> Iterator[JobOffer]:
+    async def _offers_for_query(self, url: str) -> AsyncIterator[JobOffer]:
         filters = _filters_from_url(url)
         seen: set[str] = set()  # dedup by job_id within this query only
         page = 1
         while True:
-            response = http.http_post_json(
+            response = await http.http_post_json(
                 GRAPHQL_URL,
                 {
                     "query": _SEARCH_JOBS_QUERY.format(

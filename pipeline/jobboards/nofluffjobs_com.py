@@ -24,7 +24,7 @@ Pitfalls (docs/hosts/nofluffjobs.com.md):
 from __future__ import annotations
 
 import re
-from typing import Iterator
+from typing import AsyncIterator
 from urllib.parse import parse_qsl, urlsplit
 
 from . import http
@@ -47,11 +47,12 @@ class NoFluffJobs(JobBoard):
 
     name = "nofluffjobs.com"
 
-    def offers(self) -> Iterator[JobOffer]:
+    async def offers(self) -> AsyncIterator[JobOffer]:
         """Yield offers for each search URL, in config/search.txt order."""
         for url in urls_for(self.name):
             raw_search, sort = self._translate(url)
-            yield from self._search(raw_search, sort)
+            async for offer in self._search(raw_search, sort):
+                yield offer
 
     def _translate(self, url: str) -> tuple[str, str | None]:
         """Translate a search URL into (rawSearch, sort) for the API.
@@ -86,9 +87,9 @@ class NoFluffJobs(JobBoard):
         sort = query.get("sort", "").upper() or None
         return " ".join(components), sort
 
-    def _search(
+    async def _search(
         self, raw_search: str, sort: str | None
-    ) -> Iterator[JobOffer]:
+    ) -> AsyncIterator[JobOffer]:
         """POST rawSearch page by page until past totalPages / empty."""
         page = 1
         while True:
@@ -98,7 +99,7 @@ class NoFluffJobs(JobBoard):
             )
             if sort:
                 params += f"&sort={sort}"
-            data = http.http_post_json(
+            data = await http.http_post_json(
                 f"{_SEARCH_URL}?{params}",
                 {"rawSearch": raw_search},
                 headers={"Content-Type": "application/postingSearch+json"},
@@ -106,12 +107,12 @@ class NoFluffJobs(JobBoard):
             )
             postings = data.get("postings") or []
             for posting in postings:
-                yield self._offer(posting)
+                yield await self._offer(posting)
             if not postings or page >= data.get("totalPages", 0):
                 return
             page += 1
 
-    def _offer(self, posting: dict) -> JobOffer:
+    async def _offer(self, posting: dict) -> JobOffer:
         """Map a listing item to a JobOffer (one detail fetch for stack)."""
         slug = posting["url"]
         posted = posting["posted"]
@@ -130,12 +131,12 @@ class NoFluffJobs(JobBoard):
                 if renewed and renewed != posted
                 else None
             ),
-            technology_stack=self._stack(slug),
+            technology_stack=await self._stack(slug),
         )
 
-    def _stack(self, slug: str) -> list[str]:
+    async def _stack(self, slug: str) -> list[str]:
         """Full required (musts) + optional (nices) technologies."""
-        detail = http.http_get_json(f"{_API_URL}/posting/{slug}")
+        detail = await http.http_get_json(f"{_API_URL}/posting/{slug}")
         if detail.get("status") == "DOES_NOT_EXIST":
             raise ValueError(f"nofluffjobs.com: detail missing for {slug!r}")
         requirements = detail.get("requirements") or {}

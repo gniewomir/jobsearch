@@ -14,7 +14,7 @@ fetches happen. See docs/hosts/solid.jobs.md.
 """
 from __future__ import annotations
 
-from typing import Iterator
+from typing import AsyncIterator
 from urllib.parse import unquote, urlsplit
 
 from . import http
@@ -43,14 +43,14 @@ _REMOTE_URL_TO_API = {
 class SolidJobs(JobBoard):
     name = "solid.jobs"
 
-    def offers(self) -> Iterator[JobOffer]:
+    async def offers(self) -> AsyncIterator[JobOffer]:
         # Fetched lazily on the first pull (generators defer until the
         # consumer asks) and cached across the query loop: one request
         # per offers() call covers every query.
         listing: list | None = None
         for url in urls_for(self.name):
             if listing is None:
-                listing = http.http_get_json(
+                listing = await http.http_get_json(
                     _API_LIST_URL, headers=_LIST_HEADERS,
                     ttl=http.LISTINGS_TTL,  # listing: fresh within the hour
                 )

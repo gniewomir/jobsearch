@@ -3,4 +3,5 @@
 # Usage: ./run.sh pipeline [DATE]
 set -euo pipefail
 cd "$(dirname "$0")"
+uv sync
 exec uv run jobsearch "$@"

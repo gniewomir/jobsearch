@@ -33,8 +33,7 @@ from __future__ import annotations
 
 import json
 import re
-from functools import lru_cache
-from typing import Iterator
+from typing import AsyncIterator
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from . import http
@@ -67,8 +66,13 @@ _NEXT_DATA_RE = re.compile(
 )
 
 
-@lru_cache(maxsize=None)
-def _resolve_city(slug: str) -> str:
+# resolved workplace slug -> API name; a plain dict because the
+# resolver is async (lru_cache can't memoize coroutines), filled at
+# most once per slug per run.
+_resolved_cities: dict[str, str] = {}
+
+
+async def _resolve_city(slug: str) -> str:
     """Resolve a workplace slug from a search URL ("krakow") to the name
     the listing API expects ("Kraków").
 
@@ -81,7 +85,9 @@ def _resolve_city(slug: str) -> str:
     queries sharing a city pay for one page fetch. A slug the frontend
     cannot resolve is echoed verbatim; that is treated as an error
     rather than scraped as a silently wrong subset."""
-    page = http.cffi_get_text(CITY_PAGE_URL.format(slug=quote(slug)))
+    if slug in _resolved_cities:
+        return _resolved_cities[slug]
+    page = await http.cffi_get_text(CITY_PAGE_URL.format(slug=quote(slug)))
     match = _NEXT_DATA_RE.search(page)
     if not match:
         raise ValueError(
@@ -108,12 +114,13 @@ def _resolve_city(slug: str) -> str:
             else:
                 continue
             if resolved.lower() != slug.lower():
+                _resolved_cities[slug] = resolved
                 return resolved
             break  # verbatim echo: the frontend could not resolve it
     raise ValueError(f"cannot resolve workplace slug {slug!r} to its API name")
 
 
-def _translate_url(url: str) -> list[tuple[str, str]]:
+async def _translate_url(url: str) -> list[tuple[str, str]]:
     """Translate one search URL into listing-API query params.
 
     Path segments carry pracuj's `label;code` grammar: `krakow;wp` means
@@ -134,7 +141,7 @@ def _translate_url(url: str) -> list[tuple[str, str]]:
                 key, _, value = code.partition(",")
                 params.append((key, value))  # e.g. p,7 → p=7
             elif code == "wp":
-                params.append(("wp", _resolve_city(label)))
+                params.append(("wp", await _resolve_city(label)))
             else:
                 params.append((code, label))
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
@@ -152,16 +159,17 @@ class ItPracujPl(JobBoard):
 
     name = "it.pracuj.pl"
 
-    def offers(self) -> Iterator[JobOffer]:
+    async def offers(self) -> AsyncIterator[JobOffer]:
         for search_url in urls_for(self.name):
-            yield from self._offers_for_query(search_url)
+            async for offer in self._offers_for_query(search_url):
+                yield offer
 
-    def _offers_for_query(self, search_url: str) -> Iterator[JobOffer]:
-        params = _translate_url(search_url)
+    async def _offers_for_query(self, search_url: str) -> AsyncIterator[JobOffer]:
+        params = await _translate_url(search_url)
         page = 1
         while True:
             query = params + [("pn", str(page))] + _FIXED_PARAMS
-            listing = http.http_get_json(
+            listing = await http.http_get_json(
                 f"{LISTING_URL}?{urlencode(query, quote_via=quote)}",
                 ttl=http.LISTINGS_TTL,  # listing: fresh within the hour
             )
@@ -169,10 +177,11 @@ class ItPracujPl(JobBoard):
             if not groups:
                 return
             for group in groups:
-                yield from self._offers_from_group(group)
+                async for offer in self._offers_from_group(group):
+                    yield offer
             page += 1
 
-    def _offers_from_group(self, group: dict) -> Iterator[JobOffer]:
+    async def _offers_from_group(self, group: dict) -> AsyncIterator[JobOffer]:
         # all inner offers of a group share the group's data
         published_raw = group.get("initialPublicated")
         published_at = (
@@ -198,7 +207,7 @@ class ItPracujPl(JobBoard):
                 url=offer.get("offerAbsoluteUri") or "",
                 published_at=published_at,
                 renewed_at=renewed_at,
-                technology_stack=self._technology_stack(job_id),
+                technology_stack=await self._technology_stack(job_id),
             )
 
     @staticmethod
@@ -210,12 +219,12 @@ class ItPracujPl(JobBoard):
         return match.group(1) if match else None
 
     @staticmethod
-    def _technology_stack(job_id: str) -> list[str]:
+    async def _technology_stack(job_id: str) -> list[str]:
         """Full required+optional technologies — the listing carries only
         the required subset, so every offer needs a detail fetch (that
         endpoint is TLS-gated, hence cffi_get_json). An absent
         technologies-optional section simply means no optional techs."""
-        detail = http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
+        detail = await http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
         sections = (detail.get("offer") or {}).get("textSections") or []
         stack: list[str] = []
         for section in sections:

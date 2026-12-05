@@ -31,7 +31,7 @@ renewed old offers never sneak into the window.
 """
 from __future__ import annotations
 
-from typing import Iterator
+from typing import AsyncIterator
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from .base import JobBoard, JobOffer, parse_iso_datetime
@@ -102,8 +102,8 @@ def _api_params(url: str) -> dict[str, str]:
 def _query_string(params: dict[str, str], offset: int) -> str:
     """Encode params plus the `from` offset (the API's only cursor).
 
-    urlencode keeps the URL ASCII-safe for urllib — the city display
-    form is not ascii ("Krak%C3%B3w")."""
+    urlencode keeps the URL ASCII-safe — the city display form is not
+    ascii ("Krak%C3%B3w")."""
     return urlencode({**params, "from": offset})
 
 
@@ -148,15 +148,15 @@ class JustJoinIt(JobBoard):
 
     name = "justjoin.it"
 
-    def offers(self) -> Iterator[JobOffer]:
+    async def offers(self) -> AsyncIterator[JobOffer]:
         for url in urls_for(self.name):
             params = _api_params(url)
             offset = 0
             while True:
-                data = http_get_json(
+                data = (await http_get_json(
                     f"{_API_OFFERS}?{_query_string(params, offset)}",
                     ttl=LISTINGS_TTL,  # listing: fresh within the hour
-                )["data"]
+                ))["data"]
                 if not data:
                     break
                 for raw in data:

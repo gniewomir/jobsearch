@@ -2,7 +2,9 @@
 
 Every job board implements JobBoard. Board modules are deep: they hide
 *how* a board is scraped (JSON API, SSR payload, per-offer fetches) and
-expose only a lazy generator of JobOffer objects.
+expose only a lazy async generator of JobOffer objects — async so the
+consumer can scrape all boards as concurrent asyncio tasks on one
+thread (docs/adr/0001).
 
 All consumer-side decisions (freshness rules, early termination, output
 format) live in pipeline/cli.py, not here.
@@ -13,7 +15,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Iterable, Iterator
+from typing import AsyncIterator
 
 
 @dataclass(frozen=True)
@@ -37,14 +39,15 @@ class JobBoard(ABC):
     """A scrapeable job board.
 
     Contract:
-    * offers() is a lazy generator: HTTP requests happen as the consumer
-      pulls offers, so breaking out of the loop stops the scraping.
+    * offers() is a lazy async generator: HTTP requests happen as the
+      consumer pulls offers (`async for`), so breaking out of the loop
+      stops the scraping.
     """
 
     name: str = "unnamed"
 
     @abstractmethod
-    def offers(self) -> Iterator[JobOffer]:
+    def offers(self) -> AsyncIterator[JobOffer]:
         """Yield this board's offers, newest first."""
 
 def parse_iso_datetime(value: str) -> datetime:
