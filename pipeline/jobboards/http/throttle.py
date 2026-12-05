@@ -1,0 +1,36 @@
+"""Per-host throttle — the single owner of request pacing.
+
+One thread, one event loop (docs/adr/0001: asyncio + httpx, no
+multithreading). Each host keeps its own pace, so boards scraped as
+concurrent asyncio tasks never pace against one another; traffic to
+one host from several boards is merged: keyed by hostname, not by
+board. Both transports (httpx, curl_cffi) must route through
+`throttle_host` — that is what keeps plain and impersonated requests
+to the same host REQUEST_DELAY apart.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from urllib.parse import urlsplit
+
+REQUEST_DELAY = 1.3  # seconds between consecutive requests to the same host
+
+# monotonic time when each host may be hit next. Concurrent tasks
+# *reserve* a slot before sleeping, so overlapping requests to one
+# host still land REQUEST_DELAY apart.
+_next_slot_per_host: dict[str, float] = {}
+
+
+async def throttle_host(url: str) -> None:
+    """Reserve the next request slot for `url`'s host and sleep until it.
+
+    Slot reservation (not a last-request stamp) is what makes this
+    safe under concurrency: each awaiting task gets a distinct slot
+    REQUEST_DELAY apart even if several wake at once."""
+    key = urlsplit(url).hostname or url
+    now = time.monotonic()
+    slot = max(_next_slot_per_host.get(key, 0.0), now)
+    _next_slot_per_host[key] = slot + REQUEST_DELAY
+    if slot > now:
+        await asyncio.sleep(slot - now)
