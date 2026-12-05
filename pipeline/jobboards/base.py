@@ -5,7 +5,7 @@ Every job board implements JobBoard. Board modules are deep: they hide
 expose only a lazy generator of JobOffer objects.
 
 All consumer-side decisions (freshness rules, early termination, output
-format) live in scrape.py, not here.
+format) live in pipeline/cli.py, not here.
 """
 from __future__ import annotations
 

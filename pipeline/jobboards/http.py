@@ -215,7 +215,8 @@ def _cffi_fetch(
         raise RuntimeError(
             "curl_cffi is not installed in this interpreter but is "
             f"needed now (TLS-gated fetch: {url}). Run via "
-            "`uv run python scrape.py` (venv has it per pyproject.toml) "
+"`uv run python -m pipeline pipeline` (venv has it per "
+            "pyproject.toml) "
             "or: pip install curl-cffi"
         ) from exc
 

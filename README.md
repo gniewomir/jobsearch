@@ -10,14 +10,14 @@ scores, and writes the results to `data/<YYYY-MM-DD>.txt` (best score first).
 Requires Python >= 3.14.
 
 ```bash
-# install dependency (curl-cffi)
-uv sync            # or: pip install curl-cffi>=0.17.0
+# install dependencies (curl-cffi, typer)
+uv sync            # or: pip install curl-cffi>=0.17.0 typer
 
 # scrape today's offers (Europe/Warsaw)
-python scrape.py            # or: uv run scrape.py
+./run.sh pipeline             # or: uv run python -m pipeline pipeline
 
 # scrape a specific day
-python scrape.py 2026-12-04
+./run.sh pipeline 2026-12-04  # or: uv run python -m pipeline pipeline 2026-12-04
 ```
 
 Only offers whose publication/renewal date falls within the target day are

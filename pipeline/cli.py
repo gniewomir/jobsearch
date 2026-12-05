@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Consumer: scrape offers published on a given day from all job boards into <date>.txt.
 
-Usage: scrape.py [DATE | now]   (default: now)
+Usage: run.sh pipeline [DATE]   (default: today, Europe/Warsaw)
 
-DATE is YYYY-MM-DD or "now" (today, Europe/Warsaw). Only offers whose
-effective date — renewed_at if present, else published_at — falls within
-that calendar day (Europe/Warsaw timezone) are considered.
+DATE is YYYY-MM-DD. Only offers whose effective date — renewed_at if
+present, else published_at — falls within that calendar day
+(Europe/Warsaw timezone) are considered.
 
 All decisions live here (boards only supply data, newest first):
+
 * an offer published or renewed outside the target day is skipped
 * an offer must satisfy every keyword spec (pipeline/filter), or it is
   skipped — counted per failing spec for visibility
 * accepted offers are deduplicated by (slugified company, position)
-    identity — each set keeps the first occurrence's properties and lists
+  identity — each set keeps the first occurrence's properties and lists
   every unique url the job was encountered under
 * deduplicated offers are scored by green/red keyword lines
   (pipeline/scoring) and written out highest score first
@@ -21,10 +22,12 @@ All decisions live here (boards only supply data, newest first):
 from __future__ import annotations
 
 import json
-import sys
 from datetime import date, datetime
 from pathlib import Path
+from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
+
+import typer
 
 from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
 from pipeline.filter import BlacklistCompany, BlacklistTech, BlacklistTitle, Whitelist
@@ -33,18 +36,31 @@ from pipeline.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 
+app = typer.Typer(help="Scrape IT job offers from Polish job boards.", no_args_is_help=True)
 
-def target_date(argument: str) -> date:
-    """Resolve the CLI argument into the day offers must belong to."""
-    if argument == "now":
-        return datetime.now(WARSAW).date()
-    try:
-        day = date.fromisoformat(argument)
-    except ValueError:
-        raise SystemExit(f"invalid date {argument!r}: expected YYYY-MM-DD or 'now'")
-    if day > datetime.now(WARSAW).date():
-        raise SystemExit(f"date {day.isoformat()} is in the future")
-    return day
+
+def today() -> date:
+    """Today's date in Europe/Warsaw."""
+    return datetime.now(WARSAW).date()
+
+
+@app.callback()
+def root() -> None:
+    """Job board scraping pipeline."""
+
+
+@app.command(name="pipeline")
+def pipeline_command(
+    day: Annotated[
+        Optional[date],
+        typer.Argument(help="Target day, YYYY-MM-DD. Defaults to today (Europe/Warsaw)."),
+    ] = None,
+) -> None:
+    """Scrape offers published or renewed on DAY into data/DAY.txt (overwrites it)."""
+    target = day if day is not None else today()
+    if target > today():
+        raise typer.BadParameter(f"{target.isoformat()} is in the future")
+    run_pipeline(target)
 
 
 def is_outside_target_day(offer: JobOffer, day: date) -> bool:
@@ -62,8 +78,7 @@ def ensure_key_and_increment(stats: dict[str, int], key: str) -> int:
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
 
-def main() -> int:
-    day = target_date(sys.argv[1] if len(sys.argv) > 1 else "now")
+def run_pipeline(day: date) -> int:
     now = datetime.now(WARSAW)
     output_path = Path(f"data/{day.isoformat()}.txt")
     specs = [BlacklistTitle(), BlacklistCompany(), BlacklistTech(), Whitelist()]
@@ -121,4 +136,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    app()
