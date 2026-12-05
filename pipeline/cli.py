@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Consumer: scrape offers published on a given day from all job boards into <date>.txt.
+"""Consumer: scrape offers published in a given period from all job boards into a txt file.
 
 Usage: run.sh pipeline [DATE]   (default: today, Europe/Warsaw)
 
-DATE is YYYY-MM-DD. Only offers whose effective date — renewed_at if
-present, else published_at — falls within that calendar day
+DATE is YYYY-MM-DD or one of: yesterday, today, week (the last 7 days
+ending today). Only offers whose effective date — renewed_at if
+present, else published_at — falls within that period
 (Europe/Warsaw timezone) are considered.
 
 All decisions live here (boards only supply data, newest first):
 
-* an offer published or renewed outside the target day is skipped
+* an offer published or renewed outside the target period is skipped
 * an offer must satisfy every keyword spec (pipeline/filter), or it is
   skipped — counted per failing spec for visibility
 * accepted offers are deduplicated by (slugified company, position)
@@ -17,13 +18,14 @@ All decisions live here (boards only supply data, newest first):
   every unique url the job was encountered under
 * deduplicated offers are scored by green/red keyword lines
   (pipeline/scoring) and written out highest score first
-* output file <YYYY-MM-DD>.txt is overwritten on every run
+* output file data/<YYYY-MM-DD>.txt (single day) or
+  data/<start>-<end>.txt (week) is overwritten on every run
 """
 from __future__ import annotations
 
 import json
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
@@ -46,6 +48,26 @@ def today() -> date:
     return datetime.now(WARSAW).date()
 
 
+def resolve_target(text: Optional[str]) -> tuple[date, date]:
+    """Translate the DATE argument into an inclusive (start, end) period."""
+    day = today()
+    if text is None or text == "today":
+        return day, day
+    if text == "yesterday":
+        return day - timedelta(days=1), day - timedelta(days=1)
+    if text == "week":
+        return day - timedelta(days=6), day
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError:
+        raise typer.BadParameter(
+            f"{text!r} is not a valid date: expected YYYY-MM-DD, 'yesterday', 'today' or 'week'"
+        ) from None
+    if parsed > day:
+        raise typer.BadParameter(f"{parsed.isoformat()} is in the future")
+    return parsed, parsed
+
+
 @app.callback()
 def root() -> None:
     """Job board scraping pipeline."""
@@ -54,15 +76,15 @@ def root() -> None:
 @app.command(name="pipeline")
 def pipeline_command(
     day: Annotated[
-        Optional[date],
-        typer.Argument(help="Target day, YYYY-MM-DD. Defaults to today (Europe/Warsaw)."),
+        Optional[str],
+        typer.Argument(
+            help="Target period: 'yesterday', 'today', 'week' (last 7 days) or YYYY-MM-DD. Defaults to today (Europe/Warsaw)."
+        ),
     ] = None,
 ) -> None:
-    """Scrape offers published or renewed on DAY into data/DAY.txt (overwrites it)."""
-    target = day if day is not None else today()
-    if target > today():
-        raise typer.BadParameter(f"{target.isoformat()} is in the future")
-    run_pipeline(target)
+    """Scrape offers from the target period into data/ (overwrites the output file)."""
+    start, end = resolve_target(day)
+    run_pipeline(start, end)
 
 
 @app.command(name="cache-clear")
@@ -73,11 +95,12 @@ def cache_clear_command() -> None:
     print(f"[db] removed {removed} cached http responses", flush=True)
 
 
-def is_outside_target_day(offer: JobOffer, day: date) -> bool:
+def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
     effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
     if effective_at is None:
         raise ValueError(f"Offer {offer.url} has no published or renewed date")
-    return effective_at.astimezone(WARSAW).date() != day
+    effective_day = effective_at.astimezone(WARSAW).date()
+    return effective_day < start or effective_day > end
 
 def ensure_key_and_increment(stats: dict[str, int], key: str) -> int:
     if key not in stats:
@@ -88,9 +111,12 @@ def ensure_key_and_increment(stats: dict[str, int], key: str) -> int:
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
 
-def run_pipeline(day: date) -> int:
+def run_pipeline(start: date, end: date) -> int:
     now = datetime.now(WARSAW)
-    output_path = Path(f"data/{day.isoformat()}.txt")
+    period = (
+        f"{start.isoformat()}" if start == end else f"{start.isoformat()}-{end.isoformat()}"
+    )
+    output_path = Path(f"data/{period}.txt")
     specs = [BlacklistTitle(), BlacklistCompany(), BlacklistTech(), Whitelist()]
     deduplicator = OfferDeduplicator()
     score_calculator = ScoreCalculator()
@@ -102,9 +128,9 @@ def run_pipeline(day: date) -> int:
     for board_cls in BOARDS:
         board = board_cls()
         for offer in board.offers():
-            if is_outside_target_day(offer, day):
-                ensure_key_and_increment(stats, "skipped_outside_day")
-                ensure_key_and_increment(stats, f"skipped_outside_day_{board.name}")
+            if is_outside_target_period(offer, start, end):
+                ensure_key_and_increment(stats, "skipped_outside_period")
+                ensure_key_and_increment(stats, f"skipped_outside_period_{board.name}")
                 continue
             ensure_key_and_increment(stats, "found")
             ensure_key_and_increment(stats, f"found_{board.name}")
@@ -129,7 +155,7 @@ def run_pipeline(day: date) -> int:
     # Loop 3: score the deduplicated offers and write them out, best first.
     with output_path.open("w", encoding="utf-8") as out:
         out.write(
-            f"# job offers (published on {day.isoformat()}, Europe/Warsaw)"
+            f"# job offers (published between {period}, Europe/Warsaw)"
             f" scraped on {now:%Y-%m-%d}\n\n"
         )
         for scored in score_calculator.sort_by_score(deduplicated):
