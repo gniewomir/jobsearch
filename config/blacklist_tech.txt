@@ -25,8 +25,7 @@ Eclipse
 OutSystems
 
 TensorFlow
-LangChain
-LangGraph
+
 
 PowerShell
 
@@ -44,8 +43,6 @@ MLOps
 "data mining"
 Parquet
 Pytorch
-
-RAG
 
 KVM
 
