@@ -6,7 +6,7 @@ scope follows each file's context:
     * *_company → company_name
     * *_tech, whitelist → position_name + company_name + every technology
 
-Score-affecting green.txt/red.txt are out of scope for now.
+Score-affecting vote_up.txt/vote_down.txt are out of scope for now.
 """
 from __future__ import annotations
 

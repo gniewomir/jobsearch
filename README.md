@@ -57,8 +57,8 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 | `blacklist_company.txt` | skips offers where company contains blacklisted entry                        |
 | `blacklist_tech.txt`    | skips offers where title, company or any tech contains blacklisted entry     |
 | `whitelist.txt`         | skips offers unless title, company or any tech contains an whitelisted entry |
-| `green.txt`             | each matching line adds +1 to the offer's score                              |
-| `red.txt`               | each matching line adds -1 to the offer's score                              |
+| `vote_up.txt`           | each matching line adds +1 to the offer's score                              |
+| `vote_down.txt`         | each matching line adds -1 to the offer's score                              |
 
 ## Output
 

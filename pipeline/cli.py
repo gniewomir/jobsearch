@@ -20,7 +20,7 @@ All decisions live here (boards only supply data, newest first):
 * accepted offers are deduplicated by (slugified company, position)
   identity — each set keeps the first occurrence's properties and lists
   every unique url the job was encountered under
-* deduplicated offers are scored by green/red keyword lines
+* deduplicated offers are scored by vote_up/vote_down keyword lines
   (pipeline/scoring) and written out highest score first, each with
   its full description (markdown)
 * output file data/<YYYY-MM-DD>.txt (single day) or

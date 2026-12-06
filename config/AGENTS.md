@@ -1,6 +1,6 @@
 # Description correct configuration syntax and intended meaning - not behaviour of consumers 
 
-## blacklist.txt, green.txt, red.txt 
+## blacklist.txt, vote_up.txt, vote_down.txt 
 * lines starting with # are comments and should be ignored 
 * empty lines should be ignored 
 * multiple values with OR relation will be separated by |
@@ -17,10 +17,10 @@
 ## whitelist.txt
 * list of keywords that will skip job from output per context if missing
 
-## green.txt
+## vote_up.txt
 * list of keywords that will award job with higher score - sorting it higher
 
-## red.txt
+## vote_down.txt
 * list of keywords that will award job with lower score - sorting it lower
 
 ## search.txt

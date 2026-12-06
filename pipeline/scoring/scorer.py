@@ -1,8 +1,8 @@
-"""Offer scoring — green keywords up, red keywords down.
+"""Offer scoring — vote_up keywords up, vote_down keywords down.
 
-Each green.txt/red.txt line is one scoring rule (syntax and matching
-semantics per config/AGENTS.md, parsed by pipeline.filter.rules): a
-line that matches the offer text adds +1 (green) or -1 (red), and a
+Each vote_up.txt/vote_down.txt line is one scoring rule (syntax and
+matching semantics per config/AGENTS.md, parsed by pipeline.filter.rules): a
+line that matches the offer text adds +1 (vote_up) or -1 (vote_down), and a
 line counts once no matter how many of its values appear. The scanned
 text scope matches the filter package: position name, company name and
 every technology.
@@ -17,8 +17,8 @@ from pipeline.dedup import DeduplicatedJobOffer
 from pipeline.filter import KeywordRule, parse_keyword_file
 from pipeline.filter.rules import CONFIG_DIR
 
-GREEN = CONFIG_DIR / "green.txt"
-RED = CONFIG_DIR / "red.txt"
+VOTE_UP = CONFIG_DIR / "vote_up.txt"
+VOTE_DOWN = CONFIG_DIR / "vote_down.txt"
 
 
 def score_texts(offer: DeduplicatedJobOffer) -> list[str]:
@@ -41,19 +41,19 @@ class ScoreCalculator:
 
     def __init__(
         self,
-        green_path: Path | None = None,
-        red_path: Path | None = None,
+        vote_up_path: Path | None = None,
+        vote_down_path: Path | None = None,
     ) -> None:
-        self.green_path = green_path if green_path is not None else GREEN
-        self.red_path = red_path if red_path is not None else RED
-        self.green_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.green_path)
-        self.red_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.red_path)
+        self.vote_up_path = vote_up_path if vote_up_path is not None else VOTE_UP
+        self.vote_down_path = vote_down_path if vote_down_path is not None else VOTE_DOWN
+        self.vote_up_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.vote_up_path)
+        self.vote_down_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.vote_down_path)
 
     def score(self, offer: DeduplicatedJobOffer) -> int:
-        """+1 per matching green line, -1 per matching red line."""
+        """+1 per matching vote_up line, -1 per matching vote_down line."""
         texts = score_texts(offer)
-        return sum(rule.matches(texts) for rule in self.green_rules) - sum(
-            rule.matches(texts) for rule in self.red_rules
+        return sum(rule.matches(texts) for rule in self.vote_up_rules) - sum(
+            rule.matches(texts) for rule in self.vote_down_rules
         )
 
     def sort_by_score(
