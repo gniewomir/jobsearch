@@ -4,8 +4,9 @@ Each vote_up.txt/vote_down.txt line is one scoring rule (syntax and
 matching semantics per config/AGENTS.md, parsed by pipeline.filter.rules): a
 line that matches the offer text adds +1 (vote_up) or -1 (vote_down), and a
 line counts once no matter how many of its values appear. The scanned
-text scope matches the filter package: position name, company name and
-every technology.
+text scope is the filter package's scope (position name, company name
+and every technology) plus the offer description (markdown by scoring
+time — cli.py normalizes descriptions before dedup).
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ VOTE_DOWN = CONFIG_DIR / "vote_down.txt"
 
 def score_texts(offer: DeduplicatedJobOffer) -> list[str]:
     """Every text field score matching is defined over."""
-    return [offer.position_name, offer.company_name, *offer.technology_stack]
+    return [offer.position_name, offer.company_name, *offer.technology_stack, offer.description]
 
 
 class ScoreCalculator:

@@ -192,8 +192,8 @@ async def run_pipeline(start: date, end: date) -> int:
             for url in scored.urls:
                 out.write(f"# {url}\n")
             out.write(f"# {', '.join(scored.technology_stack)}\n")
-            if scored.description:
-                out.write(f"\n{scored.description}\n")
+            # if scored.description:
+            #     out.write(f"\n{scored.description}\n")
             out.write("\n\n")
 
     log_message(f"written {len(deduplicated)} offers to {output_path}")
