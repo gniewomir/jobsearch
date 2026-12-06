@@ -186,7 +186,7 @@ async def run_pipeline(start: date, end: date) -> int:
     # write the scored offers out, best first.
     with output_path.open("w", encoding="utf-8") as out:
         out.write(
-            f"# job offers (published between {period}, Europe/Warsaw)"
+            f"# found {len(scored_offers)} job offers (published between {period}, Europe/Warsaw)"
             f" scraped on {now:%Y-%m-%d}\n\n"
         )
         for scored in scored_offers:
