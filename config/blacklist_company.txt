@@ -1,5 +1,5 @@
 # contracting platform
-"NETGURU S.A."
+Netguru
 QTalents.ai
 # been there
 "Pragmatic Coders"

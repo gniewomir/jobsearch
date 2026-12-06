@@ -1,14 +1,12 @@
 Angular
 Vue.js
 Python
-Python
 PHP
 Laravel
 Django
 NoSQL|Mongo|MongoDB
 Kubernetes|K8s
 Azure
-Frontend|"Front End"|"Front-End"
 Frontend|"Front End"|"Front-End"
 Fullstack|"Full Stack"|"Full-Stack"
 "Google Cloud Platform"|GCP
