@@ -228,3 +228,366 @@ Tip: `curl_cffi`'s `impersonate="chrome"` also fetches the listing/HTML pages fi
 - **No auth/tokens anywhere** for public listing/offer data. No API key, no GraphQL, no session cookies needed.
 - `robots.txt` (served 200 to curl) is Cloudflare-managed "content signals": `search=yes, ai-train=no, use=reference`, with `Disallow: /` for GPTBot, CCBot, ClaudeBot, anthropic-ai, etc. — factor this into your scraping policy/compliance decisions.
 - The justjoin.it takeover popup on it.pracuj.pl is a UI nuisance only; scraping via the API never touches it. Grupa Pracuj appears to be funneling it.pracuj.pl traffic to justjoin.it, so expect the it.pracuj.pl frontend to eventually be retired — the massachusetts API is the stable interface to pracuj.pl offer data.
+
+## Query construction & value enumeration (2026-12-06)
+
+Live-probed 2026-12-06 (~50 requests to `massachusetts.pracuj.pl` + a few curl_cffi fetches of `it.pracuj.pl` pages; all counts below were observed that day, subservice=1 unless noted). Scope: how the board can be queried, whether the value vocabularies (technologies, cities, work modes, seniority) are enumerable, and how invalid values behave — input for the design decision "accept arbitrary user URLs (A) vs generate queries from canonical dimensions (B)".
+
+### Q1 — Query surface per dimension
+
+Baseline for comparison throughout: `GET /jobOffers/listing/count?pn=1&rop=50&iwhpl=true&subservice=1` → `{"offersCount":6078,...}`.
+
+| dimension | API param | value space | semantics | notes |
+|---|---|---|---|---|
+| technology | `itth` (repeatable) | integer IDs from the `itTechnologies` dictionary (see Q2) | **union (OR)**: `itth=33&itth=40` → 256 = 230+39−13 overlap; a bogus extra ID adds nothing (`itth=40&itth=99999` → 39) | NOT the label; "php" is not accepted, only IDs |
+| city/region | `wp` (repeatable?) | city **display names** (`Kraków`, URL-encoded) and **region names** (`małopolskie` → 1903) | intersection with other dims | ASCII near-misses silently under-match (`wp=Krakow` → 4 vs `Krak%C3%B3w` → 11 — known trap, the slug resolver in the pipeline exists for this); see Q2 for enumeration |
+| work mode | `wm` (repeatable) | `home-office` \| `full-office` \| `hybrid` \| `mobile` (dictionary-confirmed) | **union (OR)**: `wm=home-office&wm=hybrid` → 5324 (2056 + 4346 − overlap) | counts: hybrid 4346, home-office 2056, full-office 1974, mobile 30 |
+| recency | `p` | `1` \| `3` \| `7` \| `14` \| `30` (dictionary `periods`) | window on `lastPublicated` (see "Assessing publication date") | anything else → **HTTP 400 with empty body** (explicit error, e.g. `p=99`) |
+| radius | `rd` | km integer; no cap observed | widening: `wp=Kraków` no-rd → 1878, `rd=30` → 1894, `rd=999` → 2259 | ignored (no effect) when no `wp` is set |
+| seniority | — | **NOT EXPRESSIBLE.** Verified exhaustively (see below) | — | position levels exist only as *display data* |
+| IT specialization | `its` (repeatable?) | slug codes: `backend`, `frontend`, `fullstack`, `ai-ml`, … (22 values, dictionary-confirmed; semantic slugs) | `its=backend` → 727, `its=frontend` → 75 | bonus dimension, works |
+| employment type | `et` (repeatable) | IDs 1–21 (facet-observed; no labels in open endpoints) | `et=17` → 369 | |
+| work schedule | `ws` | `0` pełny etat \| `1` część etatu \| `2` dodatkowa (dictionary `workSchedules`) | `ws=1` → 80 | |
+| contract type | `tc` (repeatable) | `0`–`7` (dictionary `contractTypes`; **`3` = kontrakt B2B** → 3607) | | |
+| boolean flags | `sef`, `ao`, `df`, `ua`, `wpl`, `ap`, `hs` | `true`/`false` | `sef=true` → 105; unrecognized non-booleans → 400 | identified params, unidentified meaning |
+| pagination | `pn`, `rop` | page / rows per page | see "Pagination" | |
+| content language | `languageCode` | `pl`/`en` (+silent fallback) | not a filter | see "English locale" |
+| `es` | recognized, **unidentified**: `es=0..4` → 200 (only `es=1` changes scope: 47261 offers — some widened-search mode), `es=5+` → 400 | | | |
+
+**Seniority — honest answer: the listing API cannot filter by it.** Probed as filter params: `positionLevel`, `positionLevels`, `pl`, `pp`, `po`, `pos`, `ps`, `plev`, `level`, `ep`, `lv`, `experienceLevel`, `exp` — with values `senior`, `starszy`, AND the *real* positionLevel dictionary codes (`pl=17` junior, `pl=4` mid, `pl=18` senior): **all returned the unfiltered baseline 6078** (silently ignored, the dangerous class). `groupBy=pl` and `groupBy=positionLevel` on `count/grouped` → `[]` (no such facet). The 11-value `positionLevels` dictionary exists (junior 17 / mid 4 / senior 18 / expert 19 / manager 5,20 / director 6 / …) but is used only to *label* offers — the listing returns `groupedOffers[].positionLevels[]` per offer. **Seniority can only be applied post-hoc** by matching those display strings; it cannot narrow the query.
+
+**Path grammar codes (Q1/Q4).** The `label;code` URL grammar is generic, not a closed set of `wp`/`p`: live-verified via curl_cffi that the frontend resolves all of
+
+- `krakow;wp` → `wp=Kraków` (label IS the value; needs the resolver),
+- `ostatnich 7 dni;p,7` → `p=7` (value inside the code part),
+- `php;itth,40` → `itth=40` (SEO slug is decorative; the code part carries the ID),
+- `backend;its,backend` → `its=backend`,
+- `kontrakt b2b;tc,3` → `tc=3`.
+
+Pattern: `;{param},{value}` in a path segment, or `;wp` where the segment label is the (city) value. Any API param could in principle appear as `;{param},{value}` — the current `_translate_url` handles this shape generically. There is no `;positionLevel,…` in practice (the it.pracuj.pl UI has no position-level filter).
+
+### Q2 — Enumeration of valid values
+
+**itth ID → count: one open request, complete.** `GET /jobOffers/listing/count/grouped?pn=1&rop=50&iwhpl=true&subservice=1&groupBy=itth` (plain curl, no filters needed) → the **full facet table: 244 IDs with hit counts** (sum of counts 12418 > 6078 offers — offers carry multiple techs). The facet table is **global**: byte-identical with and without an `itth=40` filter, and a bogus `itth=99999` filter does not add a `99999` key — so this endpoint always enumerates the live vocabulary and never echoes junk filters. It also lets you prune dead dictionary entries (99 of 343 dictionary techs had zero facet presence; 2 facet entries had count 0).
+
+**itth ID → name: no open massachusetts endpoint — the frontend page embed is the vector.** Probed `/dictionaries/*`, `/dictionary/*`, `/api/dictionaries/*`, `/api/facets`, `/subservices/metadata`, … on massachusetts → all 404. But **one curl_cffi fetch of any it.pracuj.pl listing page** (e.g. `https://it.pracuj.pl/praca/krakow;wp`) returns the SSR HTML whose `__NEXT_DATA__` embeds the dehydrated React Query cache — including the full **named dictionaries**:
+
+```
+props.pageProps.dehydratedState.queries[].queryHash:
+  ["dictionary","itTechnologies",?]        343 × {"code","name"}  — covers ALL 244 live facet IDs
+  ["dictionary","positionLevels","pl"]     11  × {id,name,code}
+  ["dictionary","workModes","pl"]          4   {"code":"full-office","name":"praca stacjonarna"}, …
+  ["dictionary","periods","pl"]            5   {"code":"1","name":"24h"}, …
+  ["dictionary","regions"]                18   voivodeships + zagranica, {"code","name"}
+  ["dictionary","itSpecializations"]      22   semantic slugs ("backend", "ai-ml", …)
+  ["dictionary","workSchedules","pl"]      3
+  ["dictionary","contractTypes","pl"]      8
+  ["dictionary","categories","pl"]        15   IT bronzing tree (id/parentId/level)
+  ["dictionary","countries"]             170
+  ["dictionary","timeUnits","pl"]          2
+  ["dictionary","itTechnologiesPosition"]  22 codes — the techs preselected in the UI filter panel
+```
+
+Cross-check: `343 dictionary entries ⊇ 244 facet IDs, intersection = 244/244, missing = 0`. **Complete itth enumeration = 2 requests** (facet table via plain curl + one curl_cffi page for names), refreshable on a schedule. Full table (ID → name → count, 2026-12-06) at the end of this section.
+
+**Cities (`wp`) are NOT enumerable via open endpoints** — a key finding:
+
+- `count/grouped?groupBy=wp` → `[]` (no city facet);
+- no location/autocomplete endpoint found on massachusetts (`/locations*`, `/workplaces`, `/cities*` guesses → 404);
+- `it.pracuj.pl/sitemap.xml` → **404** (no sitemap at all; robots.txt has no Sitemap line either) — so SEO-landing-page enumeration is out for this host;
+- the `__NEXT_DATA__` dictionaries contain regions (18) and countries (170) but **no city list** — the city picker presumably lazy-loads from an endpoint behind the Cloudflare/Next layer.
+
+What IS known about the `wp` value space: city **display names** with Polish diacritics (`Kraków`) and **region names** (`małopolskie`), both accepted directly. The reliable user-input path stays the existing slug resolver (`_resolve_city` reads the fully-resolved `wp` out of the page's dehydrated `["jobOffers",{...}]` queryHash — verified again 2026-12-06: pages like `/praca/php;itth,40` dehydrate to `["jobOffers",{"itth":["40"],"pn":1,"rop":50},"It",true,"pl"]`, city pages to `{"rd":30,"wp":["Kraków"],...}`). Beware validating cities by count queries: `wp=Atlantis` → 0 (looks like "no matches") and `wp=Krakow` (ASCII) → 4 (silently wrong subset) — neither is distinguishable from a valid value by the API response alone.
+
+**Work modes / recency: fully enumerable.** `groupBy=wm` → `hybrid 4346, home-office 2056, full-office 1974, mobile 30`; `groupBy=p` → `1: 964, 3: 3359, 7: 5560, 14: 5962, 30: 6075` — matching the embedded `workModes`/`periods` dictionaries exactly. `its` values are self-describing slugs. `et` IDs (1–21) are enumerable via `groupBy=et` but **their labels are not exposed** by any open endpoint probed so far (not in the embedded dictionaries either — only facet counts).
+
+### Q3 — Invalid values, per dimension
+
+| test (baseline 6078) | result | class |
+|---|---|---|
+| `itth=99999`, `itth=abc` | `offersCount: 0` | (iii) 0-results, indistinguishable from no-matches |
+| `itth=40&itth=99999` | 39 (= `itth=40` alone) | union; junk ID silently contributes nothing — (ii)-ish but harmless |
+| facet echo under `itth=99999` | full 244-key table, **no 99999 key** | facet does NOT reveal the bogus filter |
+| `wp=Atlantis` | `offersCount: 0` | (iii) |
+| `wp=` (empty) | 6078 = baseline | (ii) silently ignored |
+| `wp=Krakow` (ASCII near-miss) | 4 vs correct 11 | **(ii) DANGEROUS: silent wrong subset**, no error signal |
+| `wm=teleport` | `offersCount: 0` | (iii) |
+| `p=99` | **HTTP 400, empty body** | (i) explicit error — the only hard-validated dimension |
+| `sef=senior`, `es=senior`, `wpl=18`, `es=100000` | HTTP 400, empty body | (i) — recognized params, value-validated |
+| `positionLevel`/`pl`/… (seniority, any spelling incl. real codes 17/18/4) | 6078 = baseline | **(ii) DANGEROUS: silently ignored** — user believes seniority is filtered |
+| `rd=999` (with `wp`) | 2259 vs 1894 (`rd=30`) | not an error; widens the net — treat rd as a knob, not a filter |
+| `rd=999` (no `wp`) | 6078 = baseline | (ii) ignored, harmless |
+
+Practical validation recipe: compare `offersCount` of the query **without** the param vs **with** it — equality means "ignored", 0 means "invalid or genuinely empty" (disambiguate itth/wm against the facet table: an ID not in the 244-key facet table is invalid, not empty).
+
+### Q4 — Can arbitrary user URLs be translated reliably?
+
+Partially — with caveats. Everything the it.pracuj.pl UI encodes lands in the path+query grammar and the current `_translate_url` passes unknown `;param,value` segments and query params through, so `its`, `tc`, `et`, `ws` (all live API filters) already work today. The traps:
+
+1. **Silent no-op dimensions** — if a URL ever carries a filter the API ignores (position level is the proven case; an arbitrary URL from a *different* pracuj vertical might carry more), the scrape silently widens: more or different offers than the user's URL implies, no error anywhere.
+2. **City near-misses** — `krakow;wp` must go through the frontend resolver (already implemented); any bypass (e.g. taking the raw label) silently under-matches. The resolver depends on it.pracuj.pl SSR + curl_cffi continuing to work — the fragile leg of design (A).
+3. **itth must be an ID** — a user pasting a URL *without* `itth` loses the technology dimension entirely (nothing in the URL says "PHP" except the SEO slug `php;`, which the API ignores); with `itth,40` it's reliable. Hardcoding an ID→tech map is unmaintainable (343-entry dictionary, 244 live, drifts daily — count-0 and count-1 entries churn).
+4. Params the translator owns (`pn`, `rop`, `subservice`, `iwhpl`, `languageCode`) are correctly stripped from user URLs today.
+
+### Verdict — design (A) vs (B)
+
+**Design (B) — canonical dimensions, queries generated — is strongly supported for this host**, with one honest gap:
+
+- **technologies: enumerable** — name→code from the embedded `itTechnologies` dictionary (1 curl_cffi page fetch), liveness+counts from the open facet endpoint (1 curl). User writes "PHP", pipeline writes `itth=40`. No hardcoding: both endpoints refreshable, drift detectable (facet keys ⊆ dictionary codes).
+- **work modes: enumerable** — fixed 4-code vocabulary, dictionary+facet confirmed. Remote = `wm=home-office` as its own flavor.
+- **recency: enumerable** — fixed 5-value vocabulary, 400-enforced.
+- **cities: not enumerable, but resolvable** — no open city list exists; validate/resolve through the same `__NEXT_DATA__` mechanism the slug resolver uses, or accept region names (18, enumerable). This is the one dimension where user input needs a resolver, not a vocabulary.
+- **seniority: not expressible in the query at all** — must be a post-filter on `groupedOffers[].positionLevels[]` strings (junior 17 / mid 4 / senior 18 / expert 19 codes exist as display data only). Both designs handle it identically: fetch, then filter client-side. Be explicit in the UX that seniority narrows *results*, not *crawling*.
+
+Top traps, either design: (1) silently-ignored params (seniority) masquerading as filters; (2) ASCII city near-matches returning wrong subsets; (3) `itth=99999`-style typos → 0 results without error — validate every ID against the facet table before use; (4) the dictionary page fetch depends on Cloudflare-walled it.pracuj.pl + curl_cffi — cache it, refresh occasionally, don't fetch per-run.
+
+### Appendix — full itth facet table (2026-12-06, count desc)
+
+`id name count` — from `count/grouped?groupBy=itth` ∩ `itTechnologies` dictionary:
+
+```
+  36 SQL                            1007
+  37 Python                         829
+ 268 Jira                           614
+  87 Git                            437
+  38 Java                           411
+ 269 Confluence                     369
+ 218 Kubernetes                     326
+ 214 Microsoft Azure                 308
+ 211 Docker                         297
+ 213 AWS                            272
+ 209 Linux                          236
+  33 JavaScript                     230
+ 265 BPMN                           210
+ 264 UML                            193
+ 189 PostgreSQL                     180
+  39 C#                             179
+ 230 SAP                            172
+ 194 Oracle                         167
+ 210 Windows Server                 164
+ 147 Azure DevOps                   156
+  42 TypeScript                     148
+ 110 Spring Boot                    144
+  93 Jenkins                        142
+ 344 Databricks                     141
+ 215 Google Cloud Platform          138
+  51 PowerShell                     132
+  75 .NET                           131
+ 156 Terraform                      128
+  41 C++                            128
+  94 Kafka                          124
+ 272 Microsoft Power BI             110
+  52 Bash                           109
+  77 Angular                        106
+  83 Microsoft Excel                102
+ 121 Active Directory               100
+  43 Kotlin                         98
+  34 HTML                           96
+ 119 Enterprise Architect            87
+ 151 GitLab                          86
+  92 Maven                           83
+ 180 SoapUI                          82
+  35 CSS                            78
+  89 Hibernate                      74
+ 123 Pandas                         69
+ 293 LangChain                      67
+  46 PL/SQL                         67
+ 212 Android                         66
+ 166 Grafana                         65
+ 313 GitHub Actions                  65
+  76 React.js                        65
+ 190 Microsoft SQL Server            63
+ 168 scikit-learn                    62
+ 314 GitHub                          61
+ 333 Postman                         61
+ 331 JUnit                           60
+ 207 SAP HANA                        59
+ 291 GitHub Copilot                  59
+  54 C                               57
+  82 Spring Framework                53
+ 232 Salesforce                      52
+  16 Figma                           49
+ 266 SAP ABAP                        49
+ 192 Redis                           46
+ 332 Playwright                      46
+ 129 Ansible                         45
+ 233 Microsoft Dynamics              45
+ 114 Apache Spark                    44
+  97 Selenium                        44
+ 191 MongoDB                         43
+ 294 LangGraph                       41
+ 162 Prometheus                      40
+ 271 Xray                            40
+ 188 MySQL                           39
+  40 PHP                             39
+  73 Node.js                         39
+ 226 iOS                             34
+ 285 Claude                          34
+  80 .NET Core                       34
+ 262 VMware                          33
+ 342 FastAPI                         33
+ 141 Android SDK                     31
+  96 RabbitMQ                        31
+ 299 OpenAI API                      30
+ 312 Bitbucket                       29
+  47 T-SQL                           28
+ 175 Zabbix                          26
+ 276 Snowflake Data Cloud            26
+  85 Django                          26
+ 283 ChatGPT                         25
+ 286 Claude Code                     25
+ 184 Tableau                         23
+ 308 dbt                             23
+   4 Adobe Photoshop                 23
+ 134 Apache Airflow                  21
+ 197 Azure SQL                       21
+ 219 SharePoint                      21
+  70 Groovy                          21
+ 128 TensorFlow                      20
+ 195 Elasticsearch                   20
+   1 Adobe Illustrator               19
+ 124 Flask                           19
+ 165 Kibana                          19
+ 178 Splunk                          19
+ 301 PyTorch                         19
+  61 Swift                           19
+ 236 Mule ESB                        18
+ 277 Cisco                           18
+ 337 Fortinet                        18
+ 152 Gradle                           17
+  50 Go                              15
+  62 R                               15
+  84 Vue.js                          15
+ 315 Helm                            14
+ 225 OpenShift                       13
+ 320 Next.js                         13
+ 330 Cypress                         12
+   2 Adobe InDesign                  11
+ 201 Firebase                        11
+ 223 Red Hat                         11
+ 329 Microsoft Teams                 11
+  98 Symfony                         11
+ 117 Google Analytics                 10
+ 239 Visual Studio                    10
+  88 Entity Framework                10
+ 127 Laravel                         9
+ 231 SAS                             9
+ 138 Puppet                          8
+ 216 MacOS                           8
+ 288 Cursor                          8
+ 290 Gemini                          8
+  79 ASP.NET                         8
+ 115 Hadoop                          7
+ 120 Archimate                       7
+ 126 React Native                    7
+ 136 Flutter                         7
+ 167 Keras                           7
+ 196 Azure Cosmos DB                 7
+ 202 DynamoDB                        7
+ 217 WordPress                        7
+ 263 Veeam                           7
+ 267 Cucumber.js                     7
+ 311 ArgoCD                          7
+ 341 Wireshark                       7
+  45 Scala                           7
+   5 Adobe XD                        7
+ 238 Visual Studio Code               6
+ 334 Pytest                          6
+ 104 ASP.NET MVC                     5
+ 179 Appium                          5
+ 200 SQLite                          5
+ 205 DB2                             5
+ 221 Ubuntu                          5
+ 325 Miro                            5
+ 336 Burp Suite                      5
+  56 Dart                            5
+  95 npm                             5
+ 101 WCF                             4
+ 105 ASP.NET Core MVC                 4
+ 176 Nagios                          4
+ 220 CentOS                          4
+ 273 Looker                          4
+ 274 SAPUI5                          4
+  49 Ruby                            4
+  55 Rust                            4
+  64 COBOL                           4
+ 102 WPF                             3
+ 118 Google Tag Manager               3
+ 150 SVN                             3
+ 154 HAProxy                         3
+ 161 Consul                          3
+ 163 Gatling                         3
+ 164 Logstash                         3
+ 169 Informatica PowerCenter          3
+ 198 MariaDB                         3
+ 222 Debian                          3
+ 224 OpenStack                       3
+ 241 IntelliJ                        3
+ 244 Android Studio                   3
+ 281 AutoGPT                         3
+ 292 HuggingFace                     3
+ 295 Llama                           3
+ 324 Vite                            3
+ 327 Asana                           3
+ 339 Metasploit                      3
+  44 Objective-C                     3
+  57 Elixir                          3
+  69 Perl                           3
+ 139 Chef                            2
+ 145 TeamCity                        2
+ 148 Cloudflare                      2
+ 157 Varnish                         2
+ 158 webpack                         2
+ 160 Yarn                            2
+ 171 Microsoft SSIS                  2
+ 203 Cassandra                       2
+  21 InVision                        2
+ 242 Vim                             2
+ 279 Trello                          2
+ 307 Lucidchart                      2
+ 318 FreeRTOS                        2
+  32 Zeplin                         2
+ 322 Redux                           2
+ 323 Tailwind CSS                    2
+ 335 Vitest                         2
+  74 jQuery                          2
+  81 Express                        2
+ 103 Microsoft IIS                   1
+  11 Axure                           1
+ 131 Xamarin                         1
+ 143 Bower                           1
+ 146 Octopus Deploy                   1
+  15 Dynamo                          1
+ 172 Oracle Data Integrato           1
+ 174 IBM WebSphere                    1
+ 206 Neo4j                           1
+ 229 IBM Cloud or Watson              1
+ 234 webMethods                      1
+ 235 Oracle Service Bus               1
+ 237 Raspberry Pi                    1
+ 245 Eclipse                          1
+ 249 Xcode                           1
+ 278 Slack                           1
+  28 ProtoPie                        1
+ 287 CrewAI                          1
+ 298 Ollama                          1
+   3 Adobe Lightroom                  1
+  30 Sketch                          1
+ 303 vLLM                             1
+ 316 Terraform Cloud                 1
+ 319 STM32                           1
+ 321 Nuxt.js                         1
+ 326 Notion                          1
+ 338 Kali Linux                      1
+ 340 OWASP ZAP                       1
+ 343 NestJS                          1
+  48 SCSS                            1
+   6 Affinity Designer               1
+  63 VB.NET                          1
+  68 MATLAB                          1
+  78 Angular.js                      1
+  86 Ruby on Rails                    1
+  90 NHibernate                      1
+ 284 ChromaDB                        0
+ 302 Qdrant                          0
+```

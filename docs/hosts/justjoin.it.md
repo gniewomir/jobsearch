@@ -222,3 +222,89 @@ curl "https://justjoin.it/api/candidate-api/offers/braver-it-senior-full-stack-e
 - No `rate-limit`/`retry-after` headers observed; `api-supported-versions: 1.0` header present. **Untested under load** — keep a polite delay (~1 req/s) and re-check for 429s if scaling up. Stealth/proxies presumably unnecessary.
 - Keep a realistic `User-Agent` anyway as cheap insurance; it was accepted without issue.
 - Risk note: this is a public, versioned candidate API (`api-supported-versions: 1.0`) but undocumented; param/endpoint changes are possible — validate `totalItems` sanity checks in the scraper.
+
+## Query construction & value enumeration (2026-12-06)
+
+Live-probed 2026-12-06 (plain curl, ~70 requests, no blocks). Focus: the query surface per dimension, whether valid value vocabularies can be enumerated programmatically, invalid-value behavior, and the URL-grammar-vs-API gap. Baselines used throughout: all-Poland `publishedSinceDays=7` → `totalItems` **2344**; `categories=javascript&publishedSinceDays=7` → **60**; no `publishedSinceDays` (all time) → **10000** (a hard cap, see traps).
+
+### Q1 — Query surface per dimension (verified + corrections)
+
+| Dimension | API param | Multi-value | Value format (verified) |
+|---|---|---|---|
+| Technology | `categories` | repeatable, **OR** (`js=60` + `php=6` → `js&php=66`) | lowercase slug, **case-sensitive** (`categories=JAVASCRIPT` → 0!) |
+| City | `city` | **single-valued only** — repeating keeps the FIRST value silently (`city=krakow&city=warszawa` → 624 = krakow alone); CSV → 0 | **case-insensitive + accent-tolerant**: `krakow` = `Krakow` = `Kraków` = `KRAKOW` → all 624. URL slug (ascii, hyphenated) works directly — no display-form table needed |
+| Work mode | `remoteWorkOptions` | repeatable, **OR** (`remote=30` + `hybrid=27` → 57) | lowercase, **case-sensitive** (`REMOTE` → 0). Matches `workplaceType` exactly (`remoteWorkOptions=remote` → 30/30 offers have `workplaceType=="remote"`) |
+| Seniority | `experienceLevels` | repeatable, **OR** (`senior=33` + `manager=3` → 36) | lowercase, **case-sensitive** (`SENIOR` → 0). **6 valid values**, not 4: `intern, junior, mid, senior, manager, c_level` |
+| Recency | `publishedSinceDays` | single | **any integer 1..90** (`2`→277, `3`→695, `31`→6229, `89`→10000 all work; `91`+ → HTTP 400). Absent → all-time with `totalItems` capped at 10000 |
+
+Corrections to earlier notes: the previously documented experience-level set (junior/mid/senior/manager) misses `intern` and `c_level`; `publishedSinceDays` is not restricted to the UI buckets {1,7,14,30} but is bounded above at 90.
+
+### Q2 — Enumerating the vocabularies programmatically
+
+**One request enumerates seniority + work mode (+ employment, working time, languages, skills):**
+
+```bash
+curl -s "https://justjoin.it/api/candidate-api/offers/facets/count" \
+  -H "User-Agent: Mozilla/5.0" | jq '.experienceLevels'
+# → [{"key":"intern","count":47},{"key":"junior","count":675},{"key":"mid","count":6593},
+#    {"key":"senior","count":11976},{"key":"manager","count":908},{"key":"c_level","count":383}]
+```
+
+The facets response (no params, ~11 KB) has exactly 8 groups: `workplaceTypes` (office/hybrid/remote/**mobile** — mobile currently 0 offers), `employmentTypes` (b2b/permanent/mandate_contract/contract/internship/freelance), `workingTimes`, `experienceLevels` (6), `languages` (33 ISO codes with counts), `publishedSinceDays` (buckets 1/7/14/30), `skillGroups`, and `skillGroupValues` — a **complete skill taxonomy** per group, each entry `{key, count, id, labelPl, labelEn}` (e.g. tech_tools Python/SQL/AWS/… with counts). **There are NO categories or cities groups** — same 8 keys no matter what filter params are passed. Facets also *respect* filter params (e.g. `?city=lodz` shrinks the experienceLevels sum 19682→707), giving per-context conditional counts. Caveat: facet counts are computed over all offers and do **not** equal listing `totalItems` (facet key "7" says 4407 while a 7-day listing says 2344 — the listing filter keys on `lastPublishedAt`, facet counts appear keyed on the renewal date) — treat them as advisory.
+
+**Sitemaps enumerate technologies + cities (URL slugs — the same values the API accepts):**
+
+```bash
+curl -s https://justjoin.it/robots.txt   # → Sitemap: https://justjoin.it/sitemaps/{active-jobs,categories,core-pages,locations,locations-categories,top-locations,top-companies}.xml
+curl -sL https://justjoin.it/sitemaps/categories.xml          # 302-redirects to public.justjoin.com CDN — must follow redirects
+curl -sL https://justjoin.it/sitemaps/locations.xml           # same; index → /sitemaps/locations/part0.xml
+```
+
+- `categories.xml` → **24 category slugs**: `admin ai analytics architecture c data devops erp game go java javascript mobile net other php pm python ruby scala security support testing ux`. Non-obvious: `c` (C/C++), `go` (Golang), `net` (.NET/C#), `data`, `ai`, `game`, `mobile` (no kotlin/swift/flutter), **no rust, no node** (under javascript), no aws/cloud (devops).
+- `locations.xml` → **134 city slugs**, e.g. `bialystok bielsko-biala czestochowa dabrowa-gornicza gdansk gdynia gorzow-wielkopolski katowice krakow lodz lublin poznan ruda-slaska rzeszow szczecin warszawa wroclaw zielona-gora …` — ascii-folded lowercase, multiword with hyphens. **Trap: includes foreign cities** (`amsterdam, barcelona, berlin, brno, budapeszt, copenhagen, dublin, dusseldorf, frankfurt, hamburg, kijow, londyn, madryt, monachium, paryz, praga, stuttgart, wieden`) — a Poland-only config needs its own city list or an explicit allowlist.
+- `locations-categories.xml` → only **768** city×category pairs (the subset with live offers) — use `locations.xml`/`categories.xml` for the full vocabularies, not this one.
+- `/sitemap.xml` and `/sitemap_index.xml` do **not** exist as XML — they return a normal 1.7 MB HTML page (soft-fallback); only the `/sitemaps/*.xml` paths from robots.txt are real.
+- Derive-from-listing (`data[].city`, `data[].category.key` — shape `{"key":"java","parentKey":null}`) works but needs paging through ~10k capped offers; unnecessary given the sitemaps. Fallback vector: any listing-page SSR HTML embeds the full filter UI as server-rendered checkboxes (`id="experienceLevels-intern"`, `id="remoteWorkOptions-remote"`, `id="employmentTypes-b2b"`, …) — one HTML fetch yields the closed value sets.
+
+### Q3 — Invalid values per dimension (danger classification)
+
+Verified against a same-query-without-the-param baseline:
+
+| Probe | Result vs baseline | Class |
+|---|---|---|
+| `categories=cobolxyz` (js base 60) | **0** — not 60, not an error | (iii) 0-results, indistinguishable from valid-but-no-matches |
+| `categories=JAVASCRIPT` (base 60) | **0** | (iii) — case-sensitivity turns a "valid" word into a silent zero |
+| `city=Atlantis` (base 2344) | **0** | (iii) |
+| `city=Krakow` ascii vs `Kraków` | identical 2333 — spelling tolerant | n/a (no danger) |
+| `experienceLevels=ceo` (js base 60) | **0** | (iii) |
+| `remoteWorkOptions=teleport` (js base 60) | **0** | (iii) |
+| `publishedSinceDays=abc` | **HTTP 400** `{"errors":{"PublishedSinceDays":["The value 'abc' is not valid."]}}` | (i) explicit error |
+| `publishedSinceDays=91`/`999` | **HTTP 400** with a **misleading body**: `"Items count cannot exceed 90 (provided: 999)","instance":"/candidate-api/justjoinit/offers"` | (i) explicit error (don't be fooled by the message — it's the publishedSinceDays bound; `itemsCount` itself accepts ≥200) |
+| unknown param NAMES (`limit`, `page`, `q`…) | silently ignored (unchanged totals) — the 2026-12-04 finding stands | (ii) DANGEROUS, applies to names only |
+
+**Refinement of the 2026-12-04 pitfall note:** "unrecognized params are silently ignored" holds for param *names* only. Unrecognized param *values* are NOT ignored — they return 0 results with HTTP 200. The worst case is still silent: a typo'd or wrongly-cased *value* yields an empty scrape that looks like "no jobs match".
+
+**No filter echo exists**: the listing response has exactly `data` + `meta` (`from`, `totalItems`, `prev`, `next`) — nothing echoes the applied filters. The only validation oracle is `sortBy`/`publishedSinceDays` (HTTP 400) and vocabulary membership known from sitemaps/facets.
+
+**Łódź anomaly (stored-spelling variants):** employers type the primary city as `"Łódź"` **or** ascii `"Lodz"` (6/100 sampled offers on a title-case query). Totals are spelling-dependent: `city=lodz` → 682, `city=Łódź` → 682, `city=LODZ` → 682, but `city=Lodz` → **886** (the title-case ascii string additionally matches the ascii-stored offers). No single spelling provably returns the union; if per-city totals matter, be aware city matching also strings-matches employer-typed variants.
+
+### Q4 — URL grammar vs API: the slug→display mapping is NOT needed
+
+- The API accepts the **ascii URL slug directly** as the city param — verified for all 12 hardcoded cities plus fold-lossy ones: `krakow`≡`Kraków` (2333), `wroclaw`≡`Wrocław` (2121), `lodz`≡`Łódź` (682), `bialystok`≡`Białystok` (204), `gdansk`, `gdynia`, `poznan`, `katowice`, `lublin`, `bydgoszcz`, `szczecin`, plus `czestochowa` (8), `ruda-slaska` (1, multiword hyphen form works; `Ruda%20Slaska` also works), `zielona-gora` (44). Case-insensitive + accent-fold-tolerant in both directions. **The hardcoded `_CITY_SLUGS` table in `pipeline/jobboards/justjoin_it.py` is unnecessary — and harmful:** it raises `ValueError` for any slug outside its 12 entries, although the API would accept all 134 sitemap cities as-is.
+- Category path segment == `categories` value exactly (24 slugs above).
+- The URL grammar carries dimensions the current parser ignores. The SSR flight payload of `https://justjoin.it/job-offers/krakow/javascript?remote-work-options=remote&experience-levels=senior&published-date=30` confirms kebab-case site params map to camelCase API params, and the page renders canonical hrefs like `/job-offers/krakow/javascript?experience-levels=senior&published-date=30`. Present in the grammar: `published-date`, `experience-levels`, `remote-work-options`, `employment-type`, `working-time`, `with-salary`, `min-salary`, `language`. Also `/job-offers/remote` and `/job-offers/remote/{category}` exist as a remote-only pseudo-city path.
+
+### Verdict — design (A) arbitrary user URLs vs (B) canonical dimensions
+
+**Verdict: (B) is the better fit for justjoin.it, and it is fully automatable.** Every dimension is a closed, programmatically enumerable vocabulary (facets endpoint → seniority/work-mode/employment/languages/skills in ONE request; sitemaps → 24 categories + 134 cities in THREE requests; `publishedSinceDays` any int 1..90). Query generation from canonical dimensions is trivial and every generated value is valid by construction.
+
+**(A) is more feasible than the current code assumes** — city slugs and category segments can be passed straight through to the API with zero translation — but it inherits silent failure modes: query params must be renamed kebab→camelCase and validated (unknown *names* are silently dropped, so `experience-level=senior` in a handcrafted URL silently scrapes ALL seniorities), wrongly-cased values silently return 0 offers, repeated `city` values silently keep only the first, and an unknown city slug that today raises `ValueError` would instead silently return 0 if merely passed through. Design (A) would need the exact same vocabulary tables as (B) just to *diagnose* user mistakes — at which point generating the URLs (B) is the smaller, safer system.
+
+**Top traps (both designs):**
+1. Invalid/wrong-case *values* → HTTP 200 with 0 results — validate against the enumerated vocabularies before scraping; never treat `totalItems: 0` as "no jobs".
+2. Unknown param *names* silently ignored — a typo'd filter name means unfiltered (too many) results, not an error.
+3. `city` is single-valued; first occurrence wins on repeat (silent).
+4. `publishedSinceDays` bounded 1..90 (HTTP 400 beyond, with a misleading "Items count" error message); **without it `totalItems` caps at 10000** — always set a recency window for complete scraping.
+5. Sitemap city vocabulary includes 18 foreign cities — a Poland-only pipeline needs an explicit allow/deny list.
+6. `Łódź` totals depend on the spelling variant used (682 vs 886).
+7. Facet counts ≠ listing totals (different date keying) — never use facets to predict exact result counts.

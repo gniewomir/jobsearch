@@ -220,3 +220,118 @@ Minimal headers: any realistic `User-Agent` worked; `Content-Type: application/p
 - Server sets cookies (`country_iso=PL`, `nfj_new_user=true`) — informational, not required (all API calls succeeded without sending them back).
 - Rate limits: a burst of 25 back-to-back search POSTs → **25× 200**, no throttling, no 429s. Behavior under sustained heavy load unverified — keep a polite delay (~1 req/s) and you're far below any observed limit.
 - No IP blocking observed from a residential Polish IP; proxies/stealth presumably unnecessary.
+
+## Query construction & value enumeration (2026-12-06)
+
+Live-probed 2026-12-06 (plain curl, ~55 requests, no auth). Goal: which dimensions the search API accepts, whether their value vocabularies can be enumerated, how invalid values behave, and how site URLs map to API queries. **TL;DR: one public endpoint (`/api/joboffers/autocomplete/config`) enumerates nearly every dimension; `/api/technologies` enumerates the full tech dictionary; the `criteriaSearch` echo is a free validation oracle for dictionary-backed dimensions (but NOT for `city=`). Design (B) (generate queries from canonical dimensions) is the clear winner; design (A) (parse arbitrary user URLs) has several silent-corruption traps.**
+
+### Q1 — query surface per dimension (rawSearch keys, live-verified)
+
+rawSearch grammar: space-separated `key=value1,value2` components (extra whitespace tolerated and normalized in the echo — `"city=krakow  seniority=mid,senior"` with a double space echoes back single-spaced, totalCount 501 unchanged); comma = OR within a dimension; distinct components = AND across dimensions.
+
+| Dimension | rawSearch key | Value format (live evidence) | Baseline totalCount 2026-12-06 |
+|---|---|---|---|
+| **Technology** | `requirement=` | Case-insensitive, matched against a server-side tech dictionary, **echoed back canonically**: `requirement=cobol` → echo `["COBOL"]` (36 hits), `react` → `["React"]`, `.net,git` → `[".NET","Git"]`, `typescript` → `["TypeScript"]`. `keyword=<tech-name>` auto-maps to requirement (`keyword=typescript` → echo `requirement=["TypeScript"]`). | `requirement=TypeScript` → 1535 |
+| **City** | `city=` | Slug values, case-insensitively lowercased (`Krakow` → `krakow`). Vocabulary = **work-mode pseudo-cities `remote`, `hybrid`, `fieldwork` + ~978 real city slugs**, comma-combinable: `city=hybrid,krakow` → 412, `city=remote,hybrid,krakow` → 1446. **Work mode is NOT its own dimension** — it lives inside `city=`. Bonus aliases: **`workmode=` and `workMode=` are server-side aliases of `city=`** (`workmode=krakow` → echo `city=["krakow"]`, 586; `workmode=hybrid` → 2006). | `city=krakow` → 586; `city=remote` → 879; `city=hybrid` → 2006 |
+| **Seniority** | `seniority=` | Fixed 7-value vocabulary (see below), case-insensitive (`Mid` → `["mid"]`), comma-lists OR'd. | `seniority=mid,senior` → 15221 (of 17186 total board) |
+| Other usable keys | `category=` (36 slugs), `employment=` (`permanent`, `b2b`, `intern` verified), `province=` (16 English voivodeship slugs, e.g. `lesser-poland` → 1295), `jobLanguage=` (ISO codes only, else HTTP 500 — see prior section), `company=`, `jobPosition=`, `salary=`, `id=`, `keyword=` (free text), `country=` (broken-ish: `country=POL` normalizes to `pol` but 0 results; `country=pl` degrades to keyword), `more=` (values from autocomplete config NOT accepted via rawSearch — `more=health` degrades to keyword) | | |
+| Full key set | The empty-query `criteriaSearch` echo always carries exactly these 16 keys: `country, withSalaryMatch, city, more, employment, requirement, salary, jobPosition, applicationStatus, province, company, id, category, keyword, jobLanguage, seniority` (`more` and `applicationStatus` are new vs the 2026-12-04 table above) | | |
+
+Unfiltered baseline (`{"rawSearch":""}`) → `totalCount: 17186` on 2026-12-06 (board grew from 15 769 on 2026-12-04). Unrelated: `GET /api/joboffers/count` returns `20340` — different scope (likely all statuses/markets); do not use as a search baseline.
+
+### Q2 — value enumeration: yes for every dimension, mostly via ONE endpoint
+
+**(a) Taxonomy endpoints (probed 2026-12-06, all GET):**
+
+| Endpoint | Status | Payload |
+|---|---|---|
+| **`GET /api/joboffers/autocomplete/config`** | **200, ~128 KB, public** | **The enumeration jackpot** — all dimensions in one document (shapes below) |
+| **`GET /api/technologies`** | **200, ~127 KB, public** | Full tech dictionary: 2077 × `{"key","name"}` (`git→Git`, `cobol→COBOL`) — this is the dictionary `requirement=` validates against (COBOL is absent from the autocomplete config yet `requirement=cobol` validates) |
+| `/api/cities`, `/api/regions`, `/api/provinces`, `/api/categories`, `/api/dictionary`, `/api/dictionaries`, `/api/taxonomy`, `/api/seniorities`, `/api/more`, `/api/employment`, `/api/job-positions`, `/api/named-criteria` | **401** (auth-gated, zero-byte) | dead end for anonymous scraping |
+| `/api/joboffers/main` | 400 | n/a |
+| `sitemap.xml`, `/pl/sitemap.xml`, `/hu/sitemap.xml` | 302→SPA HTML; **no XML sitemap exists** (catch-all Angular route serves the homepage) | dead end |
+
+Found by grepping the Angular bundle (`main.5def6546667b0ff1.js`, ~844 KB, public) for `"/api/…"` literals — also exposes `/api/joboffers/count`, `/api/joboffers/oftheday`, `/api/search/posting/byNamedCriteria` (GET → 500 without params).
+
+**`GET /api/joboffers/autocomplete/config` — per-vocabulary shapes (2026-12-06):**
+
+```bash
+curl -sS -H 'Accept: application/json' -H 'User-Agent: Mozilla/5.0' \
+  'https://nofluffjobs.com/api/joboffers/autocomplete/config' | jq 'keys'
+# ["categories","cities","companies","jobLanguage","jobPositions","more",
+#  "provinces","requirements","salaries","seniorities"]
+```
+
+- `requirements`: **352** × `{"name","key"[,"trending"]}` — curated/common subset; the authoritative validation dictionary is the 2077-entry `/api/technologies`.
+- `categories`: **36** keys only: `backend frontend fullstack mobile embedded testing devops architecture security game-dev artificial-intelligence data sys-administrator agile product-management project-manager business-intelligence business-analyst ux support erp sales marketing office-administration hr electronics telecommunication electrical-eng automation mechanics finance consulting customer-service law logistics other`.
+- `cities`: **981** × `{"key"[,"trending"]}` — first three keys are the work modes `remote`, `hybrid`, `fieldwork`; the rest are city slugs (`warszawa`, `krakow`, …).
+- `seniorities`: **exactly 7**: `trainee junior mid senior expert lead head` (matches the echo-probe validation exactly).
+- `provinces`: **16** English slugs (`lower-silesian`, `lesser-poland`, …).
+- `companies`: **360** names; `jobLanguage`: **10** ISO codes (`pl en uk ru hu sk …`); `jobPositions`: **582** × `{"base","aliases"}`; `more`: 2 groups (`general`, `benefits`) — but note `more=` values are not accepted via rawSearch; `salaries`: currency min/max limits per period.
+- No `employment` vocabulary is published anywhere — `employment=` values pass through unvalidated (see Q3).
+
+**(b) Cheaper bulk variant of `GET /api/posting`: none.** `GET /api/posting?limit=2` ignores pagination params → the full 116 734 740-byte document (measured 2026-12-06). Search-based harvesting (POST with a broad filter, walk pages collecting `location.places[].city`) is possible but strictly worse than the autocomplete config.
+
+**(c) The `criteriaSearch` echo as a cheap validation oracle — YES, with a per-dimension caveat (see Q3).** For dictionary-backed dimensions (`requirement`, `seniority`, `category`, `jobLanguage`) the echo is authoritative: invalid values are **dropped or re-homed**, canonical casing is **normalized**. For `city=` and `employment=` it is NOT: ignored values still appear in the echo (`city=krakow,atlantis` echoes both yet totalCount = 586, the krakow-only count).
+
+**(d) Sitemap enumeration: dead** (no XML sitemaps exist, see table).
+
+### Q3 — invalid-value behavior per dimension (the echo-as-oracle finding)
+
+All probed 2026-12-06, response always HTTP 200 unless noted; `totalCount` compared against the same query minus the probed component; echo inspected via `.criteriaSearch`:
+
+| Probe | Behavior class | Evidence |
+|---|---|---|
+| `requirement=CobolXYZ` | **(ii) silent degradation — DANGEROUS**: the whole component falls back to a keyword search (echo: `requirement: []`, `keyword: ["keyword=requirement=cobolxyz"]`, rawSearch echo `keyword=keyword=requirement=cobolxyz` — note the doubled `keyword=` server quirk) and **returns nonzero garbage**: totalCount 1755 (10% of the board!) for a nonsense tech | not 0, not an error, not the unfiltered count |
+| `requirement=TypeScript,CobolXYZ` | **(iv) echo oracle works in lists**: invalid value dropped from echo, valid kept → totalCount 1535 = pure TypeScript | echo `requirement: ["TypeScript"]` |
+| `requirement=cobol` / `react` / `typescript` | case-insensitive, **canonical echo** (`["COBOL"]`, `["React"]`, `["TypeScript"]`), counts unchanged | dictionary-backed |
+| `seniority=principal` | **(ii) silent degradation** — same keyword fallback, totalCount **70** (keyword `seniority=principal` fuzzy-matches 70 offers!) | echo `seniority: []`, `keyword: [...]` |
+| `seniority=mid,senior,xyz` | **(iv) echo drops the invalid list member**, valid kept: echo `["mid","senior"]`, totalCount 15221 = mid,senior | reliable in lists |
+| `seniority=trainee,intern,junior,mid,regular,senior,lead,principal,expert,architect,manager,director,head,student` | **cross-dimension re-homing**: echo kept `trainee junior mid senior lead expert head` in seniority and **moved `intern` into `employment`**; `regular/principal/architect/manager/director/student` dropped | rawSearch echo `employment=intern seniority=trainee,junior,mid,senior,lead,expert,head` |
+| `city=atlantis` | **(iii) 0-results, indistinguishable from no-matches**; invalid value **kept in echo** → echo is NOT an oracle for city | totalCount 0 |
+| `city=krakow,atlantis` | **(ii) silent ignore in lists** — totalCount 586 (= krakow only) yet echo keeps both `["krakow","atlantis"]` | echo ≠ applied for city |
+| `foo=bar` (unknown key) | **(ii) keyword fallback, NOT ignore** — echo `keyword: ["keyword=foo=bar"]`, totalCount 17. *This contradicts the docstring claim in `pipeline/jobboards/nofluffjobs_com.py` ("unrecognized keys are silently ignored")* — the current behavior is worse: they filter | |
+| `more=health` | keyword fallback despite `more` being a real criteriaSearch key with a published vocabulary | |
+| `jobLanguage=<non-ISO>` | **(i) explicit HTTP 500** (from 2026-12-06 recon, prior section) | the only crashing dimension |
+| `employment=…,zlecenie` | passes through unvalidated, echo keeps everything, no way to tell if it filtered | |
+
+**Echo-as-oracle verdict**: reliable for `requirement`/`seniority`/`category`/`jobLanguage` (invalid dropped from echo, or component visibly demoted to `keyword=`); **unreliable for `city=` and `employment=`** (ignored values stay in the echo). For city, validate client-side against the 981-key `cities` vocabulary from the autocomplete config. The `rawSearch` echo string additionally shows the **server's canonical rewrite** of your whole query (key aliases resolved, re-homing applied, whitespace normalized) — compare it to what you sent.
+
+### Q4 — URL grammar vs rawSearch (and the current translator's gaps)
+
+URL grammar verified live 2026-12-06 — the path is **position-agnostic dictionary matching**, not fixed slots:
+
+| URL shape (all HTTP 200, canonical = self) | Maps to |
+|---|---|
+| `/pl/krakow` (title "Praca Kraków…") | `city=krakow` |
+| `/pl/praca-zdalna` (title "Praca zdalna…") | `city=remote` — the remote flavor is a PATH marker |
+| `/pl/hybrid` (title "Praca Praca hybrydowa…", sic) | `city=hybrid` |
+| `/pl/TypeScript` (canonical `/pl/TypeScript`) | `requirement=TypeScript` — bare tech, no city slot needed |
+| `/pl/krakow/TypeScript?sort=newest&criteria=seniority%3Dmid,senior` (config/search.txt shape) | `city=krakow requirement=TypeScript seniority=mid,senior` + `sort=NEWEST` |
+| `/pl/praca-zdalna/TypeScript?criteria=city%3Dhybrid,krakow%20%20seniority%3Dmid,senior` (config "cracow, remote, hybrid" shape) | `city=remote,hybrid,krakow requirement=TypeScript seniority=mid,senior` — **remote comes from the path**, `city=hybrid,krakow` supplements it |
+| `/pl/krakow/backend`, `/pl/krakow/game-dev` (SEO footer links on every city landing) | `category=backend` / `category=game-dev` — segment 2 can be a **category slug**, display-cased techs are NOT the only option |
+
+Locales (robots.txt): `pl, hu, ua, cz, sk, nl, ua-ru` — only `/pl` is the Polish market; other locale APIs serve their own markets.
+
+**Current translator (`pipeline/jobboards/nofluffjobs_com.py::_translate`) gaps found by diffing against the above:**
+
+1. **`praca-zdalna` is silently DROPPED** (`_NON_CITY_SEGMENTS`): for the config's `…/praca-zdalna/TypeScript?criteria=city=hybrid,krakow…` URLs the translator builds `requirement=TypeScript city=hybrid,krakow seniority=mid,senior` — the intended **remote flavor is lost** (412 hits instead of the intended `city=remote,hybrid,krakow` ≈ 1446 on 2026-12-06 numbers). This is a live bug against the current `config/search.txt`, not a hypothetical.
+2. **Category landings half-work by accident**: the translator always emits `requirement={segment}`. Of the 36 category slugs, 11 are also tech keys (`backend`, `frontend`, `devops`, `testing`, `security`, `data`, …) → those get applied as a **tech** filter, not the category the UI meant (`requirement=Backend` → 3088 vs `category=backend` → 2493, subtly different sets); the other 25 slugs get **re-homed by the server** to `category=` anyway (`requirement=game-dev` → echo `category=game-dev`, 1 hit — live-verified), so they accidentally work.
+3. URL dimensions rawSearch cannot express: none material — `sort=newest` maps to `sort=NEWEST`, `criteria=` decodes verbatim. Conversely rawSearch can express things the UI path never shows (`province=`, `employment=`, `salary=`, `jobLanguage=`) via `criteria=`.
+4. Also unhandled: `/pl/hybrid` style single-segment work-mode landings (translator emits `requirement=hybrid` — likely degrades; the server may re-home it, unverified).
+
+### Verdict for design (A) vs (B)
+
+**Design (B) — canonical dimensions → we generate queries — wins decisively.** Every dimension's vocabulary is freely enumerable (autocomplete config + technologies dict), the query format is a trivial string we fully control, and each response hands back a canonical echo that doubles as a validation oracle. Design (A) (parse arbitrary UI URLs) imports the site's ambiguous grammar (path segments match city-vs-tech-vs-category by dictionary lookup, 11 slugs ambiguous between category and tech) plus all the silent-degradation traps below.
+
+**Top traps (either design):**
+
+1. **Invalid single values for `requirement=`/`seniority=` do NOT zero out — they degrade to a keyword search with nonzero results** (`requirement=CobolXYZ` → 1755 hits, `seniority=principal` → 70 hits). Detect via echo: `requirement`/`seniority` empty AND `keyword` populated ⇒ your filter was not applied.
+2. **`city=` is unvalidated**: a typo silently shrinks or zeroes results while the echo still shows it (`city=krakow,atlantis` → 586, echo keeps `atlantis`). Never trust the echo for city; validate against the 981-key dictionary.
+3. **`praca-zdalna` in a path means `city=remote`** — dropping it (current translator) silently loses the remote flavor.
+4. **Cross-dimension re-homing**: `key=` is a hint, not a directive — `intern` under `seniority=` lands in `employment`, `qa/ml/sre` under `category=` land in `requirement`, `game-dev` under `requirement` lands in `category`. Convenient, but means you must read the echo, not your input, to know what was applied.
+5. `keyword=<tech name>` auto-maps to `requirement=` — so keyword fallbacks for near-tech strings can look plausible while being the wrong filter.
+6. `jobLanguage=` non-ISO values crash with HTTP 500; `country=` is effectively unusable (`pl` → keyword fallback, `POL` → normalized `pol` but 0 results).
+7. Unknown rawSearch keys are **not ignored** — keyword fallback (module docstring is outdated on this).
+8. Use `limit=20`/`30` on the search POST; `limit=1` behaves erratically (17-item pages, inconsistent totalPages).
+9. `GET /api/posting` ignores pagination params — always the full ~116 MB; there is no cheap slice.

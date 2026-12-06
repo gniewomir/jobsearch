@@ -260,3 +260,85 @@ The board hosts **the same job as two listings — one `locale: "pl"`, one `loca
 - No login required for listings or offer pages; salary is often hidden (`denominatedSalaryLong.hidden`), irrelevant for content extraction.
 - A public GraphQL endpoint exists (`POST https://bulldogjob.pl/graphql`, 200, no auth); introspection is disabled, but **field-name-driven queries work and are now the recommended listing source** (dates + tags + description HTML per node, see "Listing via the GraphQL API" and "Job offer description (`description`)").
 - Recommended flags: no headless browser, no stealth, no proxy needed for the documented URL shapes.
+
+## Query construction & value enumeration (2026-12-06)
+
+Live-probed 2026-12-06 (all via plain `curl` with a browser UA; ~135 small requests over ~10 min, no blocks/challenges). Purpose: determine **how the board can be queried** (filter dimensions) and **whether the valid value vocabularies can be enumerated programmatically** — to evaluate design (A) parse arbitrary user URLs vs (B) generate queries from canonical dimensions (technologies, cities, work modes, seniority). Board baseline at probe time: **569 live offers** (GraphQL `filters:{}` → 569 = SSR `/companies/jobs/s/order,published,desc` → 569 — the GraphQL-1144-vs-SSR-567 discrepancy noted earlier on 2026-12-06 **did not reproduce**; the two surfaces agree today).
+
+### The `JobFilters` input — full key list (via GraphQL error oracles)
+
+Introspection stays disabled, but the endpoint leaks the schema through two **reliable oracles**:
+
+1. **Unknown key** → `argumentNotAccepted` error which often includes a Levenshtein **"Did you mean"** hint (probing `roles` revealed `role`, `salaryFrom`/`salaryTo` revealed `salaryBrackets`, `contractB2b` revealed `contractType`, `salary` revealed `withSalary`, `ids` revealed `id`).
+2. **Known key + wrong-typed value** (e.g. `city:0`) → error naming the **expected type** (`Expected type '[String!]'`).
+
+```bash
+curl -sS -A "$UA" -X POST "https://bulldogjob.pl/graphql" -H "Content-Type: application/json" \
+  -d '{"query":"query($l: LocaleEnum!) { searchJobs(country:\"PL\", filters:{workModes:[\"full-remote\"]}, language:$l, order:{direction:DESC, field:PUBLISHED}, page:1, perPage:5) { totalCount } }","variables":{"l":"pl"}}'
+# → {"errors":[{...,"message":"InputObject 'JobFilters' doesn't accept argument 'workModes'","extensions":{"code":"argumentNotAccepted","name":"JobFilters","argumentName":"workModes"}}}]}
+```
+
+Verified valid `JobFilters` keys and declared types (2026-12-06):
+
+| Key | Type | Notes |
+|---|---|---|
+| `city` | `[String!]` | location filter; values are location strings incl. the literal `"Remote"` |
+| `skills` | `[String!]` | technology filter; **case-insensitive** matching |
+| `experienceLevel` | `[String!]` | seniority; vocabulary {junior, medium, senior, lead, intern} |
+| `employmentType` | `[String!]` | {full_time, part_time, contractor, freelance} |
+| `role` | `[String!]` | role-category labels (same values as node `roles`) |
+| `salaryBrackets` | `SALARY_BRACKETS` (enum) | enum values NOT leakable (errors never list them); a bad URL value → HTTP 500 |
+| `contractType` | `String` (scalar, not list) | `"b2b"`/`"b2b_only"` → 0 results (real values unknown, likely unused by the board) |
+| `withSalary` | `Boolean` | visible-salary-only filter → 156 results |
+| `remote` | `Boolean` | **accepted by the schema but SILENTLY IGNORED** — see work-mode section |
+| `company`, `companyIds`, `id` | ID-ish (accept both `0` and `"x"` literals) | id/company-based, returned 0 for probed values |
+
+NOT filterable (all `argumentNotAccepted`): `workModes`, `workMode`, `workFrom`, `workLocation`, `technologyTags`, `mainTechnology`, `categories`, `language`, `locale`, `salaryFrom/To`, `contractB2b/...`, `relocation`, `education`, `benefit`, `search`/`keyword`. No free-text search key exists at all.
+
+### Q1 — query surface per canonical dimension
+
+- **Technologies → `skills`** filter (URL segment `skills,X` / GraphQL `skills:["X"]`). Matching is **case-insensitive** (`skills:["javascript"]` → 46 = `skills:["JavaScript"]` → 46). **The filter's vocabulary is a hidden backend taxonomy LARGER than the displayed `technologyTags`**: `skills:["JavaScript"]` → 46 offers, but only 21 offers are *tagged* JavaScript; `skills:["React"]` → 38 vs 31 tagged. So `technologyTags` is a good but not exhaustive proxy for the filter vocabulary.
+- **Cities → `city`** filter (URL `city,X` / GraphQL `city:["X"]`). The **literal `"Remote"` is a city value** → 273 results; this IS the remote query flavor. Value matching is normalization-tolerant: `"Gdansk"` = `"Gdańsk"` (304), `"Poland"` = `"Polska"` (546). Multi-value = **union** (`["Warszawa","Gdańsk"]` → 429 > 420).
+- **Work mode → NOT FILTERABLE beyond city=Remote.** `workModes` (`["full-remote","hybrid","on-site"]`) exists as per-node **data** (board-wide: full-remote 293 / on-site 264 / hybrid 185) but is rejected as a filter key on both surfaces. `remote: Boolean` is accepted by the schema but is a **no-op**: `remote:true` → 569, `remote:false` → 569, `city:["Kraków"], remote:false` → 369 = Kraków alone. URL segments `workMode,full-remote` and `remote,full-remote` are **silently dropped** (`slugState.filters: {}`, totalCount = baseline 569). The only server-side remote lever is `city:["Remote"]`.
+- **Seniority → `experienceLevel`** (URL `experienceLevel,X` / GraphQL list). **Vocabulary: junior / medium / senior / lead / intern** — board-wide counts 33 / 196 / 273 / 64 / 3, summing to exactly 569 = a complete, disjoint partition of the board. Note: the middle level is `medium` (not "mid"), and `lead` and `intern` exist as separate levels. URL uses the same values (`experienceLevel,senior`).
+
+### Q2 — value enumeration vectors (per dimension)
+
+- **Cities: enumerable in ONE request.** Every SSR listing page carries `props.pageProps.jobsLocations` — a static, whole-board location vocabulary, identical on every page probed (independent of filters): `["Remote", "Warszawa", "Kraków", "Wrocław", "Katowice", "Łódź", "Gdańsk", "Poznań", "Białystok", "Gdynia", "Szczecin", "Polska", "Niemcy", "Wielka Brytania"]`. Caveat: it is the UI's curated list, **not the boundary of queryable values** — strings that appear in some job's location list also work (`city:["Lublin"]` → 273, `city:["Berlin"]` → 17). For a canonical config vocabulary, `jobsLocations` is the right source (14 values, PL-spelled, includes `Remote` and country flavors `Polska`/`Niemcy`/`Wielka Brytania`).
+- **Technologies: enumerable only by scanning the board.** No served taxonomy exists: the SSR `__APOLLO_STATE__` contains only `Job` entries (no skill lists), `sitemap.xml` is still **HTTP 403 Cloudflare-challenged** (re-verified 2026-12-06), and the `skills` filter's real vocabulary is a hidden backend taxonomy. Cost of a full derivation: **569 offers ÷ 50 perPage = 12 GraphQL requests** (11 full + 1 partial), collecting `technologyTags` + `mainTechnology` per node → **477 unique tags** (long-tail, employer-curated: Python 122, SQL 85, TypeScript 58, … down to singletons). This yields a *practical* vocabulary (a subset of the hidden filter taxonomy — filters can match more, e.g. JavaScript 46 > 21 tagged). A cheaper partial vocabulary (one page = 50 offers' tags) is possible but misses the tail.
+- **Seniority: enumerated for free.** The 5-value vocabulary is small, closed (sums to the whole board), and stable across SSR listing data and GraphQL. Hardcode or re-derive from any board page's `experienceLevel` values.
+- **Work modes: only enumerable as node data** (`workModes` per node: full-remote/hybrid/on-site) — not as query values, because they are not a query dimension. Remote-as-city is enumerable via `jobsLocations` (`"Remote"` member).
+- **Bonus dimensions**: `roles` vocabulary (23 values, from the same board scan): ai, backend, project_manager, devops, data, fullstack, analyst, erp, security, tech_lead, architect, administrator, automation_tester, support, embedded, tester, frontend, qa, mobile, designer, gamedev, scrum_master, big_data. `employmentType`: {full_time, part_time, contractor, freelance} (filter counts 519/3/28/19 match the board distribution exactly — same vocabulary confirmed).
+
+### Q3 — invalid value / key behavior (per dimension)
+
+- **GraphQL unknown KEY → loud schema error** (`argumentNotAccepted`, often with "Did you mean"). Trivially detectable.
+- **GraphQL/SSR unknown VALUE, skills & experienceLevel & employmentType → `totalCount: 0`** (`skills:["CobolXYZ"]` → 0, `experienceLevel:["ceo"]` → 0; SSR `skills,CobolXYZ` and `experienceLevel,ceo` also → 0). Indistinguishable from valid-but-no-matches by count alone, but 0 is at least a visible signal. Skills values are case-normalized, so wrong case is NOT an invalid value (javascript works).
+- **City: THE BIG TRAP — unknown values DO NOT return 0.** `city:["Atlantis"]`, `city:["Zzzqqq"]` AND `city:["Danzig"]` all → **totalCount 420**, which is byte-for-byte the **Warszawa result set** (verified `Atlantis+Python` → 176 = `Warszawa+Python` → 176; `Gdansk+Python` → 123 differs). Unknown city values **silently fall back to a Warszawa-equivalent default set** (mechanism unverified — likely server-side geo-resolution failure → default; behavior verified). 420 looks like a perfectly plausible mid-size city count — **a typo'd city is undetectable by count alone**.
+- **SSR unknown SEGMENT NAME → silently dropped.** `workMode,full-remote`, `remote,full-remote` → HTTP 200, `slugState.filters: {}`, totalCount 569 (unfiltered board). A user URL with a misspelled or unsupported filter silently returns the whole board.
+- **`slugState` is NOT a validation oracle**: it echoes *anything* verbatim — `city,Atlantis` is echoed as `{"city": [{"value": "Atlantis", "label": "Atlantis"}]}` with a fabricated label. It confirms parsing, never validity.
+- **Invalid enum in URL → HTTP 500**: `/companies/jobs/s/salaryBrackets,10000_15000/...` → 500, `slugState: null`, `totalCount` absent. Detectable (non-200), but unlike unknown city values, it's the *only* URL-side failure that is loud.
+
+### Q4 — URL grammar vs GraphQL filters (mismatch notes)
+
+URL segments and GraphQL filter keys agree 1:1 for: `city`, `skills`, `experienceLevel`, `employmentType`, `role`, `withSalary` (all verified live on SSR: `employmentType,full_time` → 519, `role,ai` → 81, `withSalary,true` → 156 — note Boolean values appear as URL segment values), plus `salaryBrackets` (present, enum-gated). Mismatches:
+
+- **GraphQL-only keys**: `remote`, `company`, `companyIds`, `id`, `contractType` — the URL layer drops segments with these names (`remote,full-remote` was dropped), so the URL grammar is an allowlist strictly smaller than `JobFilters`.
+- **URL-only state**: `order,field,direction` and `page,N` (GraphQL has dedicated `order`/`page` arguments, not filters). `?page=N` query string is ignored (prior recon).
+- **Multi-value encoding**: comma-separated within ONE segment — `city,Remote,Krak%C3%B3w` → `city:["Remote","Kraków"]`, union semantics.
+- **REPEATED segments are LAST-WINS, silently**: `skills,JavaScript/skills,Python` → totalCount 228 = Python alone (union would be 253); `slugState.filters` echoes only the last occurrence. Never emit repeated filter segments.
+- **City multi-value oddity (verified, mechanism unverified)**: `city:["Remote","Kraków"]` (either order) → 369 = Kraków alone, i.e. **the Remote set is a subset of every Polish-city set** (also Warszawa∪Remote → 420, Gdańsk∪Remote → 304) — remote jobs match any Polish city query. Foreign locations behave normally: `["Niemcy","Remote"]` → 277 ≠ 18 (true union). Practical upshot: filtering city+remote simultaneously is redundant in Poland; `city:["Remote"]` is the only way to get *remote-only* results.
+
+### Verdict — design (A) arbitrary user URLs vs (B) canonical dimensions → generated queries
+
+**Design (B) is the right fit for bulldogjob.pl.** All four canonical dimensions map cleanly to query construction: technologies → `skills`, cities → `city` (vocabulary = `jobsLocations`, one request), seniority → `experienceLevel` (5-value closed vocabulary), work mode → **remote only**, via the `city:["Remote"]` flavor (hybrid/on-site are unfilterable server-side; if ever needed they can only be post-filtered client-side on per-node `workModes` data, which changes result counts). Enumerating/validating every configured value is cheap: `jobsLocations` (1 request) + hardcoded seniority set + a 12-request board scan for tech tags (or case-insensitive skills acceptance with 0-result detection).
+
+**Design (A) traps (all live-verified 2026-12-06)** — parsing whatever URL the UI produces is deceptively risky:
+
+1. **Unknown city values silently fall back to the Warszawa set (420)** — a typo yields plausible-looking, wrong results with no error; `slugState` echoes the bogus value verbatim, so it cannot be caught by echo validation.
+2. **Unknown filter segment names are silently dropped** — the misspelled dimension is ignored and the query returns the whole board (569).
+3. **Repeated filter segments are last-wins** — `skills,A/skills,B` silently loses A.
+4. **`totalCount: 0` for unknown skills/seniority values** is the only quiet signal, and it is indistinguishable from a valid value with no matches.
+5. Invalid enum URL values → HTTP 500 (loud, fine), and GraphQL unknown keys → loud schema errors (fine) — the dangerous failures are the silent ones (traps 1–3).
+
+If (A) is kept anyway, the parse step should: reject/drop unknown segment names *explicitly* (don't rely on the server), never emit repeated segments, decode comma-separated multi-values, and validate city values against the `jobsLocations` vocabulary + diacritic/EN-PL normalization (Gdansk/Gdańsk/Poland/Polska) — because the server will not report any of these mistakes.

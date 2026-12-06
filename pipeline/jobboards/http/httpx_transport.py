@@ -43,7 +43,9 @@ async def _request(
         hdrs.update(headers)
     for attempt in range(RETRIES + 1):
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout, follow_redirects=True
+            ) as client:
                 resp = await client.request(
                     method, url, content=body, headers=hdrs
                 )

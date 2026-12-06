@@ -6,6 +6,9 @@ scope follows each file's context:
     * *_company → company_name
     * *_tech, whitelist → position_name + company_name + every technology
 
+Seniority is the exception: it reads the canonical seniority list from
+config/queries.yaml (ADR 0002), not a keyword txt file.
+
 Score-affecting vote_up.txt/vote_down.txt are out of scope for now.
 """
 from __future__ import annotations
@@ -85,3 +88,23 @@ class Whitelist(KeywordSpec):
 
     def is_satisfied_by(self, offer: JobOffer) -> bool:
         return any(rule.matches(offer_texts(offer)) for rule in self.rules)
+
+
+class Seniority(KeywordSpec):
+    """Satisfied when the offer's canonical seniority intersects the
+    configured list (ADR 0002). An empty configured list demands
+    nothing; an offer with empty seniority is dropped when the list is
+    non-empty (deterministic filtering of unknown levels)."""
+
+    def __init__(self, allowed: Iterable[str] | None = None) -> None:
+        from pipeline.jobboards.queries import get
+
+        self.name = "seniority"
+        self.allowed = frozenset(
+            allowed if allowed is not None else get().seniority
+        )
+
+    def is_satisfied_by(self, offer: JobOffer) -> bool:
+        if not self.allowed:
+            return True
+        return bool(self.allowed.intersection(offer.seniority))

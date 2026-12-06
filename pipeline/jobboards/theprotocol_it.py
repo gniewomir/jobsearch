@@ -5,9 +5,8 @@ backend lives on the unchallenged `apus-api.theprotocol.it` host
 (see docs/hosts/theprotocol.it.md):
 
 * listings come from `POST /offers/_search?pageNumber=N&pageSize=50`
-  with a JSON filter body (the site's `/filtry/...` URLs are SEO
-  packaging of that same filter model — see `_filter_body` for the
-  verified segment grammar);
+  with a JSON filter body generated from the canonical search config
+  (ADR 0002: city query + remote query per technology);
 * the POST is antiforgery-gated: a `GET /csrf-token` hands out the
   `_stemantiforgery` + `XSRF-TOKEN` cookies that must accompany every
   search request (401 without them);
@@ -18,15 +17,16 @@ backend lives on the unchallenged `apus-api.theprotocol.it` host
 from __future__ import annotations
 
 import json
-import re
 from html import escape
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote
 
 import httpx
 
 from . import http
+from . import queries as search_queries
+from . import seniority as sen
+from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
-from .searches import urls_for
 
 API_BASE = "https://apus-api.theprotocol.it"
 SEARCH_URL = API_BASE + "/offers/_search"
@@ -36,47 +36,9 @@ SITE_URL_TEMPLATE = "https://theprotocol.it/szczegoly/praca/{}"
 
 PAGE_SIZE = 50
 
-# Site dictionary ids (docs/hosts/theprotocol.it.md) for the position
-# levels the /filtry URL grammar can carry in the `;t/{levels}` segment.
-POSITION_LEVEL_IDS = {
-    "trainee": 1,
-    "assistant": 3,
-    "junior": 17,
-    "mid": 4,
-    "senior": 18,
-    "expert": 19,
-    "lead": 5,
-    "manager": 20,
-    "head": 6,
-    "executive": 21,
-}
-
-# URL slugs -> API display names for well-known technologies; unknown
-# slugs fall back to capitalize() (or upper() for short acronyms).
-_TECH_DISPLAY_NAMES = {
-    ".net": ".NET",
-    "c#": "C#",
-    "c++": "C++",
-    "java": "Java",
-    "javascript": "JavaScript",
-    "php": "PHP",
-    "python": "Python",
-    "typescript": "TypeScript",
-}
-
-# /filtry/{tech} — the path's first segment; the rest of the grammar
-# (segments separated by ';') is parsed in _filter_body:
-#   ;t/{levels}        -> positionLevelIds
-#   ;p/{city|zdalna}   -> cities, or workModeCodes for the 'zdalna' slug
-#   ;wp/{workmodes}    -> workModeCodes
-#   ;rw (bare segment) -> fromExternalLocations: true
-_FILTER_URL_RE = re.compile(r"^/filtry/(?P<tech>[^;/]+)$")
-
 # Explicit order for KNOWN description sections — textSections array
 # order is not stable across offers, so known types are sorted into
-# this sequence; any other non-skipped type (work-organization-*,
-# training-space, additional-module, about-hr-*, ... — offers vary)
-# is appended after them, greedily, in response order.
+# this sequence; any other non-skipped type is appended after them.
 _DESC_SECTION_ORDER = (
     "about-project",
     "responsibilities",
@@ -88,16 +50,7 @@ _DESC_SECTION_ORDER = (
     "about-us-description",
     "development-practices",
 )
-# Sections that are never description prose: technologies-* (duplicated
-# by technology_stack), recruitment-stages (hiring process, not the job)
-# and about-us-gallery (boilerplate gallery caption, always empty).
 _DESC_SKIP_TYPES = frozenset({"recruitment-stages", "about-us-gallery"})
-# Page layout order of the render model (jsonSections) — the site's
-# FIXED section order, live-verified 2026-12-06 across four offer pages
-# (the jsonSections ARRAY order does not match the rendered page: e.g.
-# the Wymagania block renders first, offered precedes training-space).
-# additional-module may repeat; repeated instances keep array order.
-# Rare types with unverified slots and unknown types go last, in array order.
 _DESC_PAGE_ORDER = (
     "requirements",
     "responsibilities",
@@ -114,22 +67,23 @@ _DESC_PAGE_ORDER = (
     "about-us-extended",
 )
 
-# Work-mode urlName -> API `workModeCodes` value (site dictionary,
-# docs/hosts/theprotocol.it.md).
-WORK_MODE_CODES = {
-    "zdalna": "home-office",
-    "hybrydowa": "hybrid",
-    "stacjonarna": "full-office",
-}
 
-
-def _tech_display_name(slug: str) -> str:
-    """URL technology slug -> API display name (e.g. 'javascript' ->
-    'JavaScript', '.net' -> '.NET')."""
-    key = slug.strip().lower()
-    if key in _TECH_DISPLAY_NAMES:
-        return _TECH_DISPLAY_NAMES[key]
-    return key.upper() if len(key) <= 3 else key.capitalize()
+def _empty_body() -> dict:
+    return {
+        "typesOfContractIds": [],
+        "positionLevelIds": [],
+        "cities": [],
+        "workModeCodes": [],
+        "onlyWithProjectDescription": False,
+        "expectedTechnologies": [],
+        "niceToHaveTechnologies": [],
+        "excludedTechnologies": [],
+        "regionsOfWorld": [],
+        "keywords": [],
+        "specializationsCodes": [],
+        "isSupportingUkraine": False,
+        "fromExternalLocations": False,
+    }
 
 
 class TheProtocolIt(JobBoard):
@@ -138,8 +92,6 @@ class TheProtocolIt(JobBoard):
     def __init__(self):
         self._cookie: str | None = None
         self._xsrf_token: str | None = None
-
-    # -- antiforgery ---------------------------------------------------
 
     async def _refresh_csrf(self) -> None:
         """GET /csrf-token and remember the antiforgery pair."""
@@ -159,108 +111,37 @@ class TheProtocolIt(JobBoard):
     def _search_headers(self) -> dict:
         return {"Cookie": self._cookie, "X-XSRF-TOKEN": self._xsrf_token}
 
-    # -- URL grammar -> API filter body ----------------------------------
-
-    @staticmethod
-    def _filter_body(url: str) -> dict:
-        """Translate a /filtry/... search URL into the _search filter body.
-
-        Segment grammar (live-verified 2026-12-04, see
-        docs/hosts/theprotocol.it.md): `/filtry/{tech}` followed by
-        ';'-separated segments `t/{levels}`, `p/{city-or-zdalna}`,
-        `wp/{workmodes}` and the bare `rw` marker. `?et=` query params
-        map to excludedTechnologies; everything else in the query
-        (e.g. `sort=date`, a no-op at the API) is ignored.
-        """
-        parts = urlsplit(url)
-        segments = parts.path.split(";")
-        match = _FILTER_URL_RE.match(segments[0])
-        if match is None:
-            raise ValueError(f"unrecognized theprotocol.it URL: {url}")
-        levels = None
-        place = None
-        work_modes = []
-        from_external_locations = False
-        for segment in segments[1:]:
-            if segment == "rw":
-                from_external_locations = True
+    def _bodies(self, cfg, board_vocab: vocab.BoardVocab) -> list[dict]:
+        """City + remote query bodies for every resolvable technology."""
+        level_ids = sen.expand(list(cfg.seniority), sen.THEPROTOCOL_IDS)
+        for value in sen.unmappable(list(cfg.seniority), sen.THEPROTOCOL_IDS):
+            vocab.warn_skip(self.name, "seniority", value)
+        city = board_vocab.resolve_city(cfg.city) or cfg.city
+        # API accepts urlName or display name; prefer lowercase urlName.
+        city_value = city.casefold().replace("ó", "o").replace("ń", "n")
+        city_value = (
+            city_value.replace("ł", "l").replace("ś", "s")
+            .replace("ź", "z").replace("ż", "z").replace("ć", "c").replace("ą", "a").replace("ę", "e")
+        )
+        bodies: list[dict] = []
+        for tech in cfg.technologies:
+            resolved = board_vocab.resolve_tech(tech)
+            if resolved is None:
+                vocab.warn_skip(self.name, "technology", tech)
                 continue
-            if "/" not in segment:
-                raise ValueError(f"bad filter segment {segment!r} in {url!r}")
-            key, _, value = segment.partition("/")
-            if key == "t":
-                levels = value
-            elif key == "p":
-                place = value
-            elif key == "wp":
-                work_modes = value.split(",")
-            else:
-                raise ValueError(
-                    f"unknown filter segment {segment!r} in {url!r}"
-                )
-        if levels:
-            try:
-                position_level_ids = [
-                    POSITION_LEVEL_IDS[level.strip().lower()]
-                    for level in levels.split(",")
-                ]
-            except KeyError as exc:
-                raise ValueError(
-                    f"unknown position level in {url!r}"
-                ) from exc
-        else:
-            position_level_ids = []
-        # `;p/` holds either a city urlName (the API resolves slugs like
-        # 'krakow' to the city) or a work-mode urlName such as 'zdalna'.
-        cities = []
-        if place:
-            place = place.strip().lower()
-            if place in WORK_MODE_CODES:
-                work_modes.append(place)
-            else:
-                cities = [place]
-        try:
-            work_mode_codes = [
-                WORK_MODE_CODES[mode.strip().lower()]
-                for mode in work_modes
-            ]
-        except KeyError as exc:
-            raise ValueError(f"unknown work mode in {url!r}") from exc
-        excluded = [
-            _tech_display_name(value)
-            for key, value in parse_qsl(parts.query, keep_blank_values=True)
-            if key == "et"
-        ]
-        return {
-            "typesOfContractIds": [],
-            "positionLevelIds": position_level_ids,
-            "cities": cities,
-            "workModeCodes": work_mode_codes,
-            "onlyWithProjectDescription": False,
-            "expectedTechnologies": [_tech_display_name(match.group("tech"))],
-            "niceToHaveTechnologies": [],
-            "excludedTechnologies": excluded,
-            "regionsOfWorld": [],
-            "keywords": [],
-            "specializationsCodes": [],
-            "isSupportingUkraine": False,
-            "fromExternalLocations": from_external_locations,
-        }
-
-    # -- API calls -------------------------------------------------------
+            for scope in ("city", "remote"):
+                body = _empty_body()
+                body["expectedTechnologies"] = [resolved]
+                body["positionLevelIds"] = list(level_ids)
+                if scope == "city":
+                    body["cities"] = [city_value]
+                else:
+                    body["workModeCodes"] = ["home-office"]
+                bodies.append(body)
+        return bodies
 
     async def _search_page(self, body: dict, page_number: int) -> dict:
-        """POST one _search page; a 401 means stale antiforgery — refresh
-        the CSRF pair and retry once, then raise.
-
-        No `orderby.field`: only `Relevance` is a distinct API value and
-        any other name is silently remapped to the server default
-        `LastRefreshDateUtc` descending (docs/hosts/theprotocol.it.md),
-        which sorts by the internal refresh (publication/renewal)
-        timestamp — the freshest offers first."""
-        url = (
-            f"{SEARCH_URL}?pageNumber={page_number}&pageSize={PAGE_SIZE}"
-        )
+        url = f"{SEARCH_URL}?pageNumber={page_number}&pageSize={PAGE_SIZE}"
         if self._cookie is None:
             await self._refresh_csrf()
         try:
@@ -279,9 +160,6 @@ class TheProtocolIt(JobBoard):
 
     @staticmethod
     async def _offer_detail(offer_id: str) -> dict:
-        """GET /offers/{id} (no cookies). Cloudflare's transient 1010
-        browser-signature ban (403) falls back to Chrome-impersonated
-        curl_cffi — documented behavior for detail fetches."""
         url = OFFER_URL_TEMPLATE.format(offer_id)
         try:
             return await http.http_get_json(url)
@@ -293,11 +171,10 @@ class TheProtocolIt(JobBoard):
                 raise
             return await http.cffi_get_json(url)
 
-    # -- JobBoard --------------------------------------------------------
-
     async def offers(self):
-        for url in urls_for(self.name):
-            body = self._filter_body(url)
+        cfg = search_queries.get()
+        board_vocab = await vocab.for_host(self.name)
+        for body in self._bodies(cfg, board_vocab):
             page_number = 1
             while True:
                 page = await self._search_page(body, page_number)
@@ -326,6 +203,22 @@ class TheProtocolIt(JobBoard):
         if last_published and last_published != initially_published:
             renewed_at = parse_iso_datetime(last_published)
         published_at = listing.get("publicationDateUtc")
+        # listing positionLevels is [{value: 'mid'|'senior'|...}] (verified
+        # 2026-12-06) — fall back to name/urlName/code for resilience.
+        raw_levels = listing.get("positionLevels") or []
+        level_names = []
+        for level in raw_levels:
+            if isinstance(level, str):
+                level_names.append(level)
+            elif isinstance(level, dict):
+                name = (
+                    level.get("value")
+                    or level.get("name")
+                    or level.get("urlName")
+                    or level.get("code")
+                )
+                if name:
+                    level_names.append(str(name))
         return JobOffer(
             job_id=listing["id"],
             jobboard_name=cls.name,
@@ -335,26 +228,12 @@ class TheProtocolIt(JobBoard):
             published_at=parse_iso_datetime(published_at) if published_at else None,
             renewed_at=renewed_at,
             technology_stack=technology_stack,
+            seniority=sen.normalize_many(level_names),
             description=cls._description(detail),
         )
 
     @staticmethod
     def _description(detail: dict) -> str:
-        """Description rebuilt from the detail's jsonSections — the same
-        render model the offer page uses — so section order matches the
-        page's fixed layout (the jsonSections ARRAY order does not match
-        the rendered page) and each section is headed by its per-offer
-        title (titles are localized by the offer's language and
-        employer-customized; sections are identified by sectionType,
-        never by matching title strings). Titles are emitted as HTML
-        <h2>/<h3> tags and content is HTML-escaped, so the consumer's
-        markdownify pass renders them as markdown headings — the flat
-        plain-text composition lost section separation there.
-        `technologies` (technology_stack), recruitment-stages and
-        about-us-gallery are skipped. Falls back to the flat
-        textSections composition when the render model is absent or
-        unparseable (jsonSections arrives as stringified JSON split
-        into single characters)."""
         try:
             sections = json.loads("".join(detail.get("jsonSections") or []))
         except (TypeError, ValueError):
@@ -367,8 +246,6 @@ class TheProtocolIt(JobBoard):
         }
 
         def block(section: dict, depth: int = 0) -> str:
-            """Heading + own content + subsection blocks of one section,
-            '' when nothing renderable survived (gallery-only, ...)."""
             pieces: list[str] = []
             title = (section.get("title") or "").strip()
             if title:
@@ -392,21 +269,12 @@ class TheProtocolIt(JobBoard):
             and not str(section.get("sectionType") or "").startswith("technologies")
         ]
         order = {t: i for i, t in enumerate(_DESC_PAGE_ORDER)}
-        # stable sort: repeated additional-modules and unknown types keep
-        # array order; known types follow the page layout
         included.sort(key=lambda s: order.get(s.get("sectionType"), len(order)))
         blocks = [block(section) for section in included]
         return "\n\n".join(text for text in blocks if text)
 
     @staticmethod
     def _flat_description(detail: dict) -> str:
-        """Greedy plain-text description from the detail's textSections:
-        each section's elements joined with newlines (plainText is
-        comma-mush, elements are the clean source). Known section types
-        are ordered explicitly; every other non-skipped type is appended
-        in response order — sections of a repeated type (e.g.
-        additional-module) are all kept, since the array is iterated
-        rather than dict-keyed."""
         known = {t: i for i, t in enumerate(_DESC_SECTION_ORDER)}
         sections = [
             section
@@ -414,14 +282,11 @@ class TheProtocolIt(JobBoard):
             if section.get("type") not in _DESC_SKIP_TYPES
             and not str(section.get("type") or "").startswith("technologies")
         ]
-        # stable sort: unknown types keep response order after the knowns
         sections.sort(key=lambda s: known.get(s.get("type"), len(known)))
         parts = []
         for section in sections:
             elements = section.get("elements") or []
             text = "\n".join(element for element in elements if element)
             if text:
-                # one HTML paragraph per section, so the consumer's
-                # markdown pass keeps sections separated by blank lines
                 parts.append(f"<p>{escape(text)}</p>")
         return "\n".join(parts)

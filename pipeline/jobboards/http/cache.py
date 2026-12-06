@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 DEFAULT_TTL = 14 * 24 * 3600.0  # seconds — offer details: two weeks
 LISTINGS_TTL = 3600.0  # seconds — listings: one hour
+VOCAB_TTL = 24 * 3600.0  # seconds — board dictionaries / facets: one day
 
 _repository: HttpCacheRepository | None = None
 

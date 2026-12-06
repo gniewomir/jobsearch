@@ -306,3 +306,106 @@ curl -sS -o search_p1.html \
 - The `/redirect/<uid>` server action is **explicitly rate-limited** (client code handles 429 + `retryAfterSeconds` ≈ 60) and is affiliate-billed per resolution — avoid it entirely by using `/praca/<id>-<slug>` canonical URLs.
 - Search pages are `cache-control: private, no-cache` and `cf-cache-status: DYNAMIC`, so no CDN-staleness issues; responses reflect live data.
 - Stealth/proxy/headless: **not needed** as of 2026-12-04.
+
+## Query construction & value enumeration (2026-12-06)
+
+Live-probed 2026-12-06 (~30 plain-curl requests, all `HTTP 200`, no challenge). Purpose: how `/search` can be queried programmatically, whether the filter value vocabularies (tech/city/work mode/seniority) can be enumerated, and what invalid values do. **TL;DR: this host is fully enumerable — one unfiltered `/search` request embeds a complete facet table (`{value, count}` per dimension) in the flight payload; design (B) (generate queries from canonical dimensions) is strongly supported.**
+
+### Q1 — Query surface per dimension (verified live)
+
+All filters are plain query params on `/search`; multi-select is `name[]=` repeated. Scalars `postedWithin`, `sort`, `page`, `q` take a single value (no brackets).
+
+| Dimension | Param | Value format (verified example) | Matching semantics |
+|---|---|---|---|
+| tech | `tag[]` | display name, URL-encoded: `tag[]=JavaScript`, `tag[]=C%2B%2B` ("C++") | **case- and diacritic-insensitive** (`rust` == `Rust`, 63 jobs; `javascript` == `JavaScript`, 607; but `cpp` ≠ "C++" → 0) |
+| city | `city[]` | display name with Polish diacritics, URL-encoded: `city[]=Krak%C3%B3w` | **case- and diacritic-insensitive** (`krakow` == `Kraków`, 2549; `czestochowa` == `Częstochowa`, 12 — the SEO slug works directly) |
+| work mode | `workMode[]` | closed enum: `remote`, `hybrid`, `office` (+`other` in facets, count 8) | **case-SENSITIVE enum** — `workMode[]=Remote` is silently ignored (returns the unfiltered page!) |
+| seniority | `seniority[]` | closed enum: `junior`, `mid`, `senior`, `lead`, `c_level`, `intern` (+`other`) | **case-SENSITIVE enum** — `seniority[]=Senior` is silently ignored |
+| free text | `q` | `q=kubernetes` | works (prior recon) |
+| freshness | `postedWithin` | `24h` / `3d` / `7d` / `14d` / `30d` (all 5 from the facet table) | scalar |
+| extra (unused by pipeline) | `role[]`, `category[]`, `benefit[]`, `contractType[]`, `workloadType[]`, `company[]` | snake_case slugs (`frontend_developer`, `b2b`, company slug) | like the mirrors in job objects |
+| `minSalary` | — | `minSalary=15000` and `minSalary[]=15000` were BOTH **ignored** (total identical to unfiltered 11 662, same job ids — 2026-12-06). Do not rely on it; treat as non-functional server-side. | |
+
+- `workMode[]=remote` is a **separate query flavour** combined with tech/city — the site's own SEO pages do exactly this: `/praca/tag/python/zdalnie` links to `href="/search?tag%5B%5D=Python&workMode%5B%5D=remote"` (live 2026-12-06). This matches the user's config pattern of "remote" queries vs "city" queries.
+- Cross-dimension semantics are **AND**: `city[]=Atlantis&tag[]=JavaScript` → 0 jobs.
+- The trailing state object echoes the raw input: `"queryString":"postedWithin=30d&sort=newest&tag%5B%5D=rust","nextPage":2`, plus `"totalJobs":<int>` — but **queryString is a raw echo, NOT the canonicalized applied set** (ignored filter values still appear in it).
+- ⚠️ **Brackets are mandatory**: `seniority=senior` (no `[]`) is **silently ignored** (total = unfiltered 11 662, identical job ids, 2026-12-06).
+
+### Q2 — Enumeration: YES, fully enumerable. Three vectors (best per dimension)
+
+**Vector 1 (BEST, 1 request): the `facets` object in every `/search` flight payload.** Any unfiltered search page embeds a complete filter-metadata table — per dimension, a `[{value, count}, …]` array of exactly the values the params accept, ordered by result count:
+
+```bash
+curl -sS 'https://czyjesteldorado.pl/search?postedWithin=7d&sort=newest' -H "$UA"   # ~650 KB
+# flight payload → "facets":{ … } → brace-match the object after "facets":
+```
+
+Counts and shapes live on 2026-12-06 (7d window; the object sits right before `"totalJobs":3957`):
+
+| facet key | #values | exact values (first few / all when short) |
+|---|---|---|
+| `category` | 31 | `backend`(498), `security`, `project_management`, `business_analytics`, `ai`, … snake_case |
+| `workMode` | 4 | `hybrid`(2159), `remote`(1414), `office`(480), `other`(8) |
+| `contractType` | 6 | `b2b`, `employment_contract`, `other`, `mandate_contract`, `internship`, `agency_contract` |
+| `workloadType` | 3 | `full_time`, `other`, `part_time` |
+| `seniority` | 7 | `senior`(1918), `mid`(1314), `lead`(333), `other`(201), `junior`(191), `c_level`(38), `intern`(28) |
+| `role` | 97 | `software_engineer`(1006), `backend_developer`, … snake_case |
+| `city` | **120 (capped)** | `Warszawa`(2246), `Kraków`(1021), `Wrocław`(784), `Trójmiasto`(736), … — **display names with diacritics = exact query values** |
+| `tag` | **120 (capped)** | `Python`(826), `SQL`(822), `Jira`(459), `Java`(439), `REST`(435), … — **display names = exact query values** |
+| `benefit` | 25 | `private_health_care`(1885), `sport_subscription`, … snake_case |
+| `postedWithin` | 5 | `24h`(548), `3d`(2158), `7d`(4108), `14d`(7014), `30d`(12460) |
+
+⚠️ **`city` and `tag` are top-120 capped**: still exactly 120 entries on a `postedWithin=30d` page with 11 662 jobs (roles grew 97→99, cities/tags did not budge) — so the long tail (rare cities/techs) is cut off. The cap is generous (tail entries have `count: 1`) and covers any realistic search config; the full long tail is recoverable via vector 2.
+
+**Vector 2 (long tail, 1 + 6 requests): sitemaps.** `https://czyjesteldorado.pl/sitemap.xml` (1 001 B) → 11 children, all fetched 2026-12-06:
+
+| child | entries | URL shape | usable as query values? |
+|---|---|---|---|
+| `/sitemap/static.xml` | — | static pages | — |
+| `/sitemap/jobs/1..4.xml` | 4 files | `/praca/<id>-<slug>` | — |
+| `/sitemap/companies/1.xml` | 2 584 | `/praca/firma/<company-slug>` (+`lastmod`) | `company[]=<slug>` |
+| `/sitemap/tags/1.xml` | 231 | `/praca/tag/<slug>` | ⚠️ **NO for special-char techs** — `tag[]=cpp` → **0 jobs**; the real value is `C++`. Slugs are lossy (`csharp`, `dotnet`, `cpp`). |
+| `/sitemap/roles/1.xml` | 100 | `/praca/stanowisko/<slug>` | `role[]=<slug>` (snake_case mirrors) |
+| `/sitemap/cities/1.xml` | 73 | `/praca/miasto/<slug>` | **YES** — city matching is diacritic-insensitive, so `city[]=czestochowa` (slug) == `city[]=Częstochowa` (12/12 identical ids, 2026-12-06). 30 of the 73 city landing pages lie OUTSIDE the facet top-120 → this is the city long-tail vector. |
+| `/sitemap/categories/1.xml` | 29 | `/praca/kategoria/<slug>` | `category[]=<slug>` |
+| `/sitemap/combinations/1.xml` | 1 848 | `/praca/tag/<tagslug>/<cityslug\|zdalnie>` | SEO landing pairs, e.g. `/praca/tag/python/zdalnie` → `tag[]=Python&workMode[]=remote` |
+
+**Recovery recipe for the exact tag display name of a sitemap slug** (needed only for special-char techs): fetch the landing page and read its `/search` link — `curl 'https://czyjesteldorado.pl/praca/tag/cpp'` → `href="/search?tag%5B%5D=C%2B%2B"` (3 occurrences, live 2026-12-06). Landing pages themselves are a **different surface**: only 10 preview jobs, no `facets`, no `nextPage` — never scrape them as if they were queries.
+
+**Vector 3 (closed enums only, DO NOT USE): the search client JS chunk** `/_next/static/chunks/app/search/page-cec6bc318e03bf7e.js` embeds `seniority:["junior","mid","senior","c_level","intern"],workMode:["remote","hybrid","office"],contractType:[…]` — **incomplete/stale**: it lacks `lead` (facet count 333) and `other` (201) which the server demonstrably accepts. The facet table supersedes it.
+
+**Derive-from-listing (rejected):** one unfiltered `postedWithin=30d` sweep = 11 662 jobs = ~467 pages × ~650 KB ≈ 290 MB to rebuild locally what vector 1 gives in one request. Never needed.
+
+### Q3 — Invalid-value behavior per dimension (all live 2026-12-06, compared by job-id SET not just count)
+
+| Dimension | Invalid value | Behavior | Class |
+|---|---|---|---|
+| `tag[]` | `CobolXYZ` | `200`, **0 jobs**, `totalJobs:0`, `nextPage:null` — no error | (iii) 0-results, indistinguishable from no-matches |
+| `tag[]` | `cpp` (valid SEO slug, wrong value) | 0 jobs — same class; **a plausible-looking URL value silently empties the query** | (iii) |
+| `city[]` | `Atlantis` | `200`, 0 jobs, `totalJobs:0` | (iii) |
+| `seniority[]` | `principal` | **SILENTLY IGNORED**: `totalJobs` == unfiltered total (3 957 @7d / 11 662 @30d), page-1 job-id set byte-identical to unfiltered | (ii) DANGEROUS |
+| `seniority[]` | `Senior` (wrong case) | silently ignored, identical ids | (ii) |
+| `workMode[]` | `teleport` / `Remote` | silently ignored, identical ids | (ii) DANGEROUS |
+| `seniority[]` | `senior` + `xyz` (mixed) | valid value applied (2 181 = `senior` alone), invalid value dropped | per-value drop |
+| any array param without `[]` | `seniority=senior` | silently ignored, identical ids | (ii) |
+
+**Runtime detection is available**: `"totalJobs"` in the state object is the ground truth — a silently-ignored filter leaves `totalJobs` equal to the unfiltered total for the same `postedWithin` window. `"queryString"` echoes the raw input (ignored values included), so it canNOT be used to detect drops. Cheaper still: validate every configured value against the facet table (vector 1) before querying.
+
+### Q4 — URL shapes the site UI produces, and translation
+
+- The UI's own links are exactly the query surface: `/search?tag%5B%5D=JavaScript`, `/search?city%5B%5D=Krak%C3%B3w`, `/search?tag%5B%5D=Python&workMode%5B%5D=remote` — URL-encoded display names, repeated `[]=` params for multi-select, otherwise pass-through. **Any UI `/search` URL translates trivially** (the pipeline already does this: same params, `&page=N` appended).
+- The pretty routes (`/praca/tag/…`, `/praca/miasto/…`, `/praca/kategoria/…`, `/praca/stanowisko/…`, `/praca/firma/…`, `/praca/tag/<t>/<city|zdalnie>`) are SEO landing pages — 10-job previews, no facets, no pagination state. If a user pastes one of these, it must be translated via its embedded `/search` href, not scraped directly.
+- Dimensions the current pipeline ignores but the board supports: `q`, `role[]` (97 values), `category[]` (31), `contractType[]` (6), `workloadType[]` (3), `benefit[]` (25), `company[]` (2 584 slugs), `minSalary` (ignored server-side — skip).
+
+### Verdict — design (A) arbitrary URLs vs design (B) canonical dimensions
+
+**Verdict: (B), unambiguous win on this host.** The four configured vocabularies are all enumerable from ONE unfiltered `/search` request (facet table) plus the sitemaps for the long tail; queries can then be generated with exact, pre-validated values. If (A) is kept as a fallback, note that URLs pass through trivially — but ONLY after validation, because of the traps below.
+
+**Top traps (ordered by damage):**
+
+1. **Silent-ignore on enums** — `seniority[]`/`workMode[]` typos (or wrong case: `Senior`, `Remote`) return the UNFILTERED result set with `HTTP 200`. A user asking for remote-only gets every job, silently. Detect via `totalJobs` == window baseline, or pre-validate against facets.
+2. **Missing brackets** — `seniority=senior` without `[]` is silently ignored the same way.
+3. **0-results for invalid tag/city** — `tag[]=CobolXYZ` or `city[]=Atlantis` give an empty-but-valid page (`200`, `totalJobs:0`), indistinguishable from a genuine no-match. Worse, a *plausible* value in slug form (`cpp` for C++) also empties the query — the sitemap slug is NOT the query value.
+4. **Top-120 facet cap** — city/tag facet lists are truncated (exactly 120 entries at both 7d and 30d windows); the long tail needs the sitemaps (cities: slugs work directly; tags: recover the display name from the landing page's `/search` href).
+5. **Client JS enums are stale** — the search chunk's `seniority` list omits `lead`/`other`; never use it as the vocabulary.
+6. `minSalary` is dead server-side (both scalar and `[]` forms ignored) — ignore it.

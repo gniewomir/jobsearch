@@ -239,3 +239,138 @@ curl -H "Accept: application/vnd.solidjobs.jobofferdetails+json, application/jso
 - Cookies (`antiforgery`, `XSRF-TOKEN`) are set by responses but are **not required** for any GET.
 - The only "gotcha" is the vendor `Accept` header (`application/vnd.solidjobs.jobofferlist+json` / `...jobofferdetails+json`) — without it the API answers 404 "Endpoint not found", which can be mistaken for blocking.
 - No robots-related JS traps encountered; `sitemap.xml` style discovery not needed given the API.
+
+## Query construction & value enumeration (2026-12-06)
+
+Investigation date: **2026-12-06** (~11:53–12:15 UTC+1, ~18 live requests: 1 listing fetch, 7 filtered-API re-tests, 1 Accept-less 404 re-test, 1 canonical map, 1 listing HTML, 1 JS bundle, 3 landing pages, plus local jq/python over the saved JSON; plain curl with a Chrome UA, no auth). Purpose: evaluate design (A) "parse arbitrary user URLs" vs design (B) "generate queries from canonical dimensions (technologies, cities, work modes, seniority)". All bundle citations below are from `https://solid.jobs/main-5GHLMZZL.js` (1.16 MB, fetched 2026-12-06).
+
+### Q1 — Query surface: the API ignores ALL filter params (re-verified); the real query is a client-side predicate
+
+Re-verified live today. `GET /api/offers?division=it` with the vendor `Accept` returns **1,284 offers / 2,224,944 bytes**; appending ANY filter params returns a **byte-identical** response:
+
+```bash
+$ curl -sS -A "$UA" -H 'Accept: application/vnd.solidjobs.jobofferlist+json, application/json, text/plain, */*' \
+       "https://solid.jobs/api/offers?division=it&cities=Krak%C3%B3w"        | wc -c   # 2224944, 1284 items
+$ ... "division=it&subcategories=JavaScript"                                 | wc -c   # 2224944
+$ ... "division=it&experiences=Regular,Senior"                               | wc -c   # 2224944
+$ ... "division=it&remotePossible=Zdalnie"                                  | wc -c   # 2224944
+$ ... "division=it&cities=Krak%C3%B3w&subcategories=JavaScript&experiences=Regular,Senior&remotePossible=Zdalnie"  # 2224944
+$ ... "division=it&cities=Bogucity"                                          | wc -c   # 2224944  (nonsense city!)
+$ ... "division=it&remotePossible=Nonsense"                                  | wc -c   # 2224944  (nonsense value!)
+```
+
+The vendor `Accept` gate still holds (re-verified): without `application/vnd.solidjobs.jobofferlist+json` the endpoint answers **HTTP 404** RFC7807 `{"title":"Endpoint not found","detail":"API endpoint nie istnieje.","instance":"/api/offers"}` even with a browser UA and `Accept: application/json, text/plain, */*`.
+
+So the **query surface is a local filter predicate over the full listing array**. The SPA's own predicate (from the bundle, class with `filterOffers`/`isMatch`, ~offset 671981):
+
+```
+isMatch(offer, filters) =
+    offer.validTo > now                                       // hard expiry gate, always applied
+ && all search terms match (skills / general terms, incl. negative -terms)
+ && cities         → matchesLocation(offer)                   // companyCity, +special values (below)
+ && categories     → term ⊆ offer.mainCategory                 // containment
+ && subcategories  → matchesSubcategory(offer)                // offer.subCategory (+ gender-alias variants)
+ && experiences    → term ⊆ offer.experienceLevel              // containment
+ && minimumSalary/maximumSalary → salary range overlap        // salaryRange OR secondarySalaryRange
+ && remotePossible → matchRemotePossible(offer)               // mapping table (below)
+ && contractTypes  → term ⊆ salaryRange.employmentType (or secondary)
+ && (positionFilters empty OR some positionFilter.matches(offer))
+```
+
+Within one dimension, multiple URL values are **OR**-ed (`checkFiltersMatching`: positive filters match if `some`); across dimensions they are **AND**-ed. **Field per dimension: tech → `subCategory` (listing also carries `mainCategory`), seniority → `experienceLevel`, work mode → `remotePossible`, city → `companyCity`.**
+
+**Critical semantics — term matching is SUBSTRING CONTAINMENT, not equality** (bundle, term class `re$4`):
+
+```js
+matches(t){ return !t || vetoes.some(...includesIgnoreCase) ? null
+  : t.includesIgnoreCase(this.canonicalName) ? "canonical-name-match"
+  : this.synonyms.some(e => t.includesIgnoreCase(e)) ? "synonym-match" : null }
+```
+
+The DATA value must **contain** the URL value (case-insensitive), or one of its synonyms. Consequence: `subcategories=Java` matches not only `subCategory == "Java"` but also `"JavaScript"` ("JavaScript".includesIgnoreCase("Java") is true). Equality is NOT the semantics.
+
+### Q2 — Enumeration: trivially enumerable from the single listing request (done, full counts below) + the canonical-map XML is the authoritative SEO/URL-grammar vocabulary
+
+**(a) Data-side vocabularies** — from the single `GET /api/offers?division=it` (1,284 offers, 2026-12-06):
+
+- `subCategory` — **37 distinct values**: Analityk 168, Data Science 108, Java 92, Project Manager 88, Architekt 87, ERP 76, PHP 72, Pozostali programiści 64, DevOps 62, Inżynier testów automatycznych 52, Python 46, Tester manualny 41, Pozostali specjaliści IT 41, UX/UI Designer 35, Security 34, Support 33, .NET 27, Sieci 23, Golang 22, Product Owner 16, Systemów 16, React 9, Product Manager 9, Pozostali administratorzy 9, Pozostali managerzy 8, Android 8, Baz danych 7, Pozostali testerzy 6, JavaScript 5, Scrum Master 4, Node.js 3, Usług chmurowych 3, C/C++ 3, iOS 3, Angular 2, Ruby 1, Scala 1.
+- `mainCategory` — 12 values: Programista 357, Analityk 168, Manager/Agile 125, Pozostali specjaliści IT 117, Data Science 108, Tester 99, Architekt 88, DevOps 62, Administrator 58, UX/UI Designer 35, Security 34, Support 33.
+- `experienceLevel` — **4 values**: Senior 682, Regular 573, Junior 26, Staż 3.
+- `remotePossible` — **7 values**: W całości 401, Hybrydowo 396, Możliwa częściowo 242, Brak 189, Możliwa w całości 42, Dowolnie 13, Stacjonarnie lub zdalnie 1.
+- `companyCity` — **37 distinct values**, but **employer free text, dirty**: top = Warszawa 637, Kraków 158, Wrocław 130, Gdańsk 112, Łódź 42, Poznań 41, Katowice 36, Gdynia 23, Gliwice 12, Białystok 11, Sopot 11, Bieruń 9, Chorzów 8, Bytom 8, Błonie 8, Lublin 6, Riga 6, Olsztyn 3, Jelenia Góra 3, Munich 2, Bydgoszcz 2; then 1-offs incl. typos/dirty values: `Warszawy`, `Warszaww`, `War`, `Polska`, `Dębica`, `Zambrów`, `Oxie`, `Berlin`, `Myślenice`, `Bucharest`, `Piaseczno`, `Rzeszów`, `Barcelona`, `Ljubljana`, `Zabrze`, `Krępice`. **A city vocabulary derived from `companyCity` must be treated as observed-free-text, not a closed enum** (typos like "Warszawy" will never match `cities=Warszawa` under the UI's containment semantics — "Warszawy" does not contain "Warszawa").
+- The SPA itself keeps a **static known-cities list** (18 values, bundle ~offset 626222): `Warszawa, Kraków, Wrocław, Poznań, Katowice, Trójmiasto, Gdańsk, Gdynia, Sopot, Łódź, Szczecin, Bydgoszcz, Lublin, Białystok, Bielsko-Biała, Gliwice, Opole, Rzeszów` — note **`Trójmiasto` is an aggregate group** (not a literal `companyCity`); a `dynamicCities()` store slice extends it at runtime. This 18-value list is the UI's intended city vocabulary (and what `cities=Inne` inverts: "any companyCity not in known/dynamic cities").
+
+**(b) Canonical map** — `GET https://solid.jobs/api/praca/canonical-map/it` → **HTTP 200, `content-type: application/xml`** (NOT JSON — it's an ASP.NET `ArrayOfJobLandingCanonicalEntryDto` XML array, ~77.6 KB, **338 entries**). Per-entry fields (optional): `Slug`, `Division`, `Category`, `SubCategory`, `City`, `ExperienceLevel`, `IsRemoteOnly`. Field-shape variants observed: `Category+SubCategory` (107), `Category only` (30), `Category+SubCategory+City` (40), `Category+SubCategory+ExperienceLevel` (91), `City only` (9), bare (4), `Cat+Sub+City+Exp` (20), `Cat+Exp` (10), `City+Exp` (1), `Exp only` (3), `Category+City` (15), `Category+City+Sub+Exp` (8). It enumerates **exactly the dimension combinations the SEO landing pages support**: category/subcategory keys × city × experience × remote-only flavor.
+
+The map's value vocabulary is its OWN third vocabulary — **keys, not data display names**: `Category` = Developer, Administrator, ItManager, Tester, DataScience, DevOps, Architect, Analyst, UXUIDesigner, Security, Support, OtherIT; `SubCategory` = Java, Python, JavaScript, DotNet, DataScience, PHP, React, DevOps, Angular, Ruby, Architect, ManualTester, TestAutomationEngineer, ProjectManager, ProductManager, ScrumMaster, ProductOwner, Security, Support, Analyst, SystemsAdministrator, NetworkAdministrator, DatabaseAdministrator, CloudAdministrator, UXUIDesigner, ERP, NodeJs, Golang, Android, IOS, CCPlusPlus, Scala, OtherTester; `ExperienceLevel` = Senior 64, Junior 32, Intern 19, Regular 18; `City` = Warszawa 20, Kraków 19, Wrocław 19, Poznań 19, Trójmiasto 12, Katowice, Łódź, Szczecin, Lublin (1 each); `IsRemoteOnly` = true on 40/338 (those slugs carry a `…-praca-zdalna` suffix, e.g. `java-developer-praca-zdalna`, `it-junior-praca-zdalna`).
+
+The key→displayName maps are in the bundle: `u$5` (categories: Developer→Programista, Architect→Architekt, ItManager→Manager/Agile, DataScience→Data Science, Analyst→Analityk, UXUIDesigner→UX/UI Designer, OtherIT→Pozostali specjaliści IT, …), `l$7` (subcategories: DotNet→`.NET`, NodeJs→`Node.js`, CCPlusPlus→`C/C++`, OtherDeveloper→`Pozostali programiści`, Analyst→`Analityk`, SystemsAdministrator→`Systemów`, NetworkAdministrator→`Sieci`, DatabaseAdministrator→`Baz danych`, CloudAdministrator→`Usług chmurowych`, ManualTester→`Tester manualny`, TestAutomationEngineer→`Inżynier testów automatycznych`, …), `l$6` (experience: None/Intern/Staż/Junior/Regular/Senior; Intern and Staż both display `Stażysta`).
+
+**Sample landing pages (URL grammar `https://solid.jobs/praca/{slug}`, fully SSR'd, `index, follow`):**
+
+- `/praca/java-developer-krakow` → 200, title `Oferty pracy Java Developer Kraków – SOLID.Jobs`, `<link canonical>` self; the `ng-state` TransferState embeds a **server-filtered** landing payload: `searchFilters: {division: "it", category: "Programista", subCategory: "Java", city: "Kraków", isRemoteOnly: false}` (**data-side values**), `totalOfferCount: 25`, 19 embedded offer objects (all `subCategory=Java`, `companyCity=Kraków`, mixed `remotePossible`), 12 rendered `/offer/{id}/{slug}` cards, plus stats/FAQ/ranking.
+- `/praca/java-developer` → 200, same shape without city.
+- `/praca/it-junior-praca-zdalna` (a map entry, `IsRemoteOnly=true`) → **200 but a 9 KB generic shell** with the generic title `SOLID.Jobs – Platforma rekrutacyjna…` and no landing payload — soft-200 fallback, trap when fetching landings (don't trust status codes; check size/title).
+
+The SPA **itself resolves /offers URLs to canonical /praca slugs** (bundle `resolveCanonicalSlug`/`buildCandidate`/`entryMatchesCandidate`, ~offsets 696771–698700): it builds a candidate `{division, category(key), subCategory(key), experienceLevel(key), city, isRemoteOnly}` from `getSearchObject()`, matches it against the canonical-map entries (case-insensitive eq per present field, most-specific wins), and emits `/praca/{slug}` as the canonical URL. Special values in that builder: a city whose lowercase form is `praca zdalna`, or a single `remotePossible=zdalnie`, sets `isRemoteOnly`; `experiences=staż` is **dropped** (constant `qt$3='staż'`) — Staż is excluded from canonical candidates. **For design (B) this canonical map is the authoritative closed vocabulary of SEO-valid dimension combinations** — the site's own "query generator".
+
+### Q3 — Invalid values: a client-side concept; 0-matches is indistinguishable from invalid unless validated against the enumerated vocabulary
+
+Verified live: `cities=Bogucity` and `remotePossible=Nonsense` return the **same full 1,284-item list as no filter** (the API never sees/rejects them). At the SPA/pipeline level an invalid value simply matches 0 offers locally — **indistinguishable from a valid value with no current matches**, and the site never errors. Design (B)'s vocabulary validation (against the Q2 enumerations) is therefore not just an optimization, it is the ONLY way to distinguish "typo/invalid" from "valid but empty" on this host. Caveat from Q1: because matching is substring containment, a slightly-wrong-but-short value (e.g. `Java` instead of `JavaScript`) silently **over-matches** instead of 0-matching — validation must check the FULL canonical value, and generators should emit exact display-name values.
+
+### Q4 — URL grammar vs API data values: the UI-side mapping (from the JS bundle) — THE critical artifact for design (B)
+
+`getSearchObject()` (bundle ~offset 489746) — the URL matrix params and what each matches against in the data:
+
+| URL dimension | Matches against | Semantics |
+|---|---|---|
+| `cities` | `companyCity` (special: `Praca zdalna`, `Inne`) | see below |
+| `categories` | `mainCategory` | containment, use data display names (`Programista`); keys (Developer) only normalized in the canonical resolver, not the live filter |
+| `subcategories` | `subCategory` | containment; URL accepts **key or displayName** (`matchSubcategoryByDisplayNameOrKey`: DotNet→`.NET`) |
+| `experiences` | `experienceLevel` | containment; URL values `Junior`/`Regular`/`Senior`/`Staż` (= data values) |
+| `contractTypes` | `salaryRange.employmentType` ∥ `secondarySalaryRange.employmentType` | containment (`Umowa o pracę`/`B2B`/…) |
+| `remotePossible` | `remotePossible` via **mapping table** | see below |
+| `searchTerm`/`parsedSearchTerm` | jobTitle, companyName, companyAddress, companyCity, mainCategory, subCategory, experienceLevel, remotePossible, `requiredSkills[].name`, `requiredLanguages[].name` (term-classified: skills, locations incl. `Praca zdalna`/`Inne`, seniority with synonyms Starszy/Młodszy, remote strings) | fuzzy/containment |
+| `positionFilter` | structured position rule objects | UI-internal |
+| `minimumSalary`/`maximumSalary` | `salaryRange` ∥ `secondarySalaryRange` overlap: keep offer unless `upperBound < min` or `lowerBound > max` | numeric overlap |
+
+**`remotePossible` URL→data mapping** (bundle `matchRemotePossible` ~offset 628261 + flags table `f$3` ~offset 615764 — the data value is looked up in `f$3` and checked by flag):
+
+```
+f$3 = { "W całości":               {fromOffice:false, hybridWork:false, fullyRemote:true},
+        "Możliwa w całości":       {fromOffice:false, hybridWork:true,  fullyRemote:true},
+        "Możliwa częściowo":       {fromOffice:true,  hybridWork:true,  fullyRemote:false},
+        "Brak":                     {fromOffice:true,  hybridWork:false, fullyRemote:false},
+        "Stacjonarnie lub zdalnie": {fromOffice:true,  hybridWork:false, fullyRemote:true},
+        "Dowolnie":                 {fromOffice:true,  hybridWork:true,  fullyRemote:true},
+        "Hybrydowo":                {fromOffice:false, hybridWork:true,  fullyRemote:false} }   // unknown data value → no match
+```
+
+| URL value (matched case-insensitively as substring of the literal) | matches data `remotePossible` values |
+|---|---|
+| `Zdalnie` / `zdalnie` | flag `fullyRemote=true` → **W całości, Możliwa w całości, Stacjonarnie lub zdalnie, Dowolnie** |
+| `Stacjonarnie` / `stacjonarnie` | flag `fromOffice=true` → **Możliwa częściowo, Brak, Stacjonarnie lub zdalnie, Dowolnie** |
+| `Hybrydowo` / `hybrydowo` / `Praca hybrydowa` | literal list → **Hybrydowo, Możliwa częściowo, Możliwa w całości, Dowolnie** |
+| anything else (e.g. a raw data value) | containment against the offer's own `remotePossible` |
+
+⚠️ **The current pipeline module `pipeline/jobboards/solid_jobs.py` `_REMOTE_URL_TO_API` deviates from this UI truth on all three rows**: it omits `Stacjonarnie lub zdalnie` from `Zdalnie`, omits `Możliwa częściowo` from `Stacjonarnie`, and omits `Możliwa w całości` from `Hybrydowo` (documented here only; code intentionally not touched per instructions).
+
+**`cities` specials** (bundle `matchesLocation` ~offset 626612):
+
+- `cities=Praca zdalna` (canonicalName equality, case-insensitive) → matches **regardless of city** any offer whose `remotePossible` ∈ {Możliwa w całości, W całości, Stacjonarnie lub zdalnie, Dowolnie} — i.e. "remote" is also expressible as a **city flavor** (this is what the `-praca-zdalna` landing slugs encode via `isRemoteOnly`).
+- `cities=Inne` → offers whose `companyCity` is NOT in the static known-cities list nor `dynamicCities()`.
+- otherwise → containment against `companyCity`.
+
+### Verdict — design (A) vs (B)
+
+**Design (B) (generate queries from canonical dimensions) is the right fit for this host, and the host itself is the proof**: the site's own frontend converts every `/offers/it;…` URL into a canonical `/praca/{slug}` resolved from a **closed 338-entry canonical map**. There is no server-side query to parse or preserve — any URL the UI produces is only ever a client-side predicate description, so design (A)'s "accept whatever the UI produces" buys no server capability, only parsing risk. For (B): enumerate vocabularies from the single listing request each run (subCategory 37, experienceLevel 4, remotePossible 7, mainCategory 12, companyCity observed-free-text 37), validate user dimensions against them (Q3: only possible in (B)), and either filter locally against the data vocabulary (recommended — 1 request, exact semantics) and/or generate SEO-canonical `/praca/{slug}` queries from the canonical map for URL-visible artifacts.
+
+Top traps:
+
+1. **Three vocabularies, not two**: URL display values (`remotePossible=Zdalnie`), API data values (`W całości`…), and canonical-map keys (`IsRemoteOnly`, `DotNet`, `Intern`) are all different; the f$3 flags table + `matchRemotePossible` is the only correct Zdalnie/Stacjonarnie/Hybrydowo mapping (see Q4 — and note the pipeline's current table deviates).
+2. **Substring containment, not equality**: `subcategories=Java` also matches `JavaScript` offers; a "wrong" short value over-matches silently rather than zero-matching. Generators must emit full canonical display names; validators must compare full values.
+3. **`companyCity` is dirty free text** (typos: Warszawy/Warszaww/War/Polska; foreign cities: Riga, Berlin, Munich, Barcelona…). The UI's intended city list is the 18-value static known-cities list (incl. the `Trójmiasto` aggregate, which is NOT a literal `companyCity`).
+4. **Vendor Accept header still required** (404 otherwise) — unchanged; also the canonical map is **XML**, not JSON.
+5. **Remote is double-encoded**: `remotePossible=Zdalnie` and `cities=Praca zdalna` are two URL flavors of the same dimension (the second matches an equal but not identical data set: both = the `fullyRemote` set), and the canonical-map encodes it as boolean `IsRemoteOnly`/`-praca-zdalna` slug suffix.
+6. **Soft-200s**: unknown/edge landing slugs return HTTP 200 with a generic 9 KB shell — never trust status alone on this host; and API detail endpoints likewise signal via `isFound`/`isExpired` flags with 200.
+7. **`Staż` is excluded from canonical candidates** (`qt$3='staż'` filter in `buildCandidate`) — the internship dimension exists in the live filter but not in the SEO landing grammar.

@@ -14,7 +14,7 @@ is unchanged:
 """
 from __future__ import annotations
 
-from .cache import DEFAULT_TTL, LISTINGS_TTL
+from .cache import DEFAULT_TTL, LISTINGS_TTL, VOCAB_TTL
 from .cffi_transport import cffi_get_json, cffi_get_text
 from .httpx_transport import (
     http_get,
@@ -26,6 +26,7 @@ from .httpx_transport import (
 __all__ = [
     "DEFAULT_TTL",
     "LISTINGS_TTL",
+    "VOCAB_TTL",
     "cffi_get_json",
     "cffi_get_text",
     "http_get",

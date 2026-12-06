@@ -1,49 +1,37 @@
 """nofluffjobs.com — Angular SPA backed by a clean public JSON API.
 
-Search URLs from config/search.txt are translated into the API's
-`rawSearch` criteria string (the user-facing `?criteria=` param
-URL-decodes into exactly that string, double-space separators and all)
-and POSTed to /api/search/posting, paginating a 1-based `page` until
-`page > totalPages` or an empty page. The listing payload carries all
-date fields (`posted`/`renewed`, epoch ms) but no description and only
-a 3-item tech preview, so the full required+optional stack and the
+Queries are generated from the canonical search config (ADR 0002) as
+`rawSearch` criteria strings POSTed to /api/search/posting:
+
+    city=<slug> requirement=<Tech> seniority=mid,senior   (city query)
+    city=remote requirement=<Tech> seniority=mid,senior   (remote query)
+
+`sort=NEWEST` orders by coalesce(renewed, posted); early termination
+stops when that composite falls outside depth_days. The listing carries
+dates but no description and only a 3-item tech preview, so stack +
 description share one detail fetch on /api/posting/{url} per offer.
 
 Pitfalls (docs/hosts/nofluffjobs.com.md):
-* Unrecognized rawSearch keys are silently ignored — filters must be
-  sanity-checked against totalCount (misspelled key ⇒ unfiltered hit
-  count).
-* `salaryCurrency=PLN&salaryPeriod=MONTH` query params are required
-  (`MONTHLY` → 500, missing currency → 400); the search POST needs
-  `Content-Type: application/postingSearch+json`.
-* Identity comes from the listing `url` slug, NOT a slugified `id` —
-  the two can differ (`frontend-developer-mindbox-Kraków` vs
-  `frontend-developer-mindbox-krakow-9`, disambiguation suffix) and
-  only the `url` slug resolves on the detail endpoint.
+* `salaryCurrency=PLN&salaryPeriod=MONTH` query params are required.
+* Identity comes from the listing `url` slug, NOT a slugified `id`.
 """
 from __future__ import annotations
 
-import re
+from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator
-from urllib.parse import parse_qsl, urlsplit
 
 from . import http
+from . import queries as search_queries
+from . import seniority as sen
+from . import vocab
 from .base import JobBoard, JobOffer, parse_epoch_ms
-from .searches import urls_for
 
 _API_URL = "https://nofluffjobs.com/api"
 _SEARCH_URL = f"{_API_URL}/search/posting"
 _PAGE_LIMIT = 30
-# Path segments that are not city slugs: the `praca-zdalna` remote-work
-# marker's city filter arrives via ?criteria= instead of the path.
-_NON_CITY_SEGMENTS = {"praca-zdalna"}
-# Leading path segment is the site language, not a filter.
-_LANGUAGES = {"pl", "en", "de"}
-_CITY_IN_CRITERIA = re.compile(r"(?:^|\s)city=")
 
 
 def _clean_list(items) -> list[str]:
-    """Strip and drop empty entries of a string list from the API."""
     return [
         item.strip()
         for item in items or []
@@ -52,7 +40,6 @@ def _clean_list(items) -> list[str]:
 
 
 def _html_list(items: list[str]) -> str:
-    """Render a string list as the <ul> the offer page renders."""
     return "<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>"
 
 
@@ -61,81 +48,79 @@ class NoFluffJobs(JobBoard):
 
     name = "nofluffjobs.com"
 
+    def _raw_searches(self, cfg, board_vocab: vocab.BoardVocab) -> list[str]:
+        levels = sen.expand(list(cfg.seniority), sen.ELDO_NFJ_VALUES)
+        for value in sen.unmappable(list(cfg.seniority), sen.ELDO_NFJ_VALUES):
+            vocab.warn_skip(self.name, "seniority", value)
+        city_slug = board_vocab.resolve_city(cfg.city) or cfg.city.casefold()
+        # Kraków → krakow style if the vocab returned a display name
+        if " " not in city_slug and any(c.isupper() for c in city_slug):
+            city_slug = (
+                city_slug.casefold()
+                .replace("ó", "o").replace("ń", "n").replace("ł", "l")
+                .replace("ś", "s").replace("ź", "z").replace("ż", "z")
+                .replace("ć", "c").replace("ą", "a").replace("ę", "e")
+            )
+        out: list[str] = []
+        for tech in cfg.technologies:
+            requirement = board_vocab.resolve_tech(tech)
+            if requirement is None:
+                vocab.warn_skip(self.name, "technology", tech)
+                continue
+            parts_base = [f"requirement={requirement}"]
+            if levels:
+                parts_base.append(f"seniority={','.join(levels)}")
+            out.append(" ".join([f"city={city_slug}", *parts_base]))
+            out.append(" ".join(["city=remote", *parts_base]))
+        return out
+
     async def offers(self) -> AsyncIterator[JobOffer]:
-        """Yield offers for each search URL, in config/search.txt order."""
-        for url in urls_for(self.name):
-            raw_search, sort = self._translate(url)
-            async for offer in self._search(raw_search, sort):
+        cfg = search_queries.get()
+        board_vocab = await vocab.for_host(self.name)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=cfg.depth_days)
+        for raw_search in self._raw_searches(cfg, board_vocab):
+            async for offer in self._search(raw_search, cutoff):
                 yield offer
 
-    def _translate(self, url: str) -> tuple[str, str | None]:
-        """Translate a search URL into (rawSearch, sort) for the API.
-
-        URL grammar: /pl/{city}/{Tech}?sort=newest&criteria=... — the
-        `criteria` param decodes verbatim into rawSearch components
-        (possibly with double-space separators, preserved exactly); the
-        path city is folded in as `city=...` too, except for the
-        `praca-zdalna` marker or when `criteria` already carries a
-        `city=` filter; the technology path segment maps to
-        `requirement={Tech}`. Components are space-separated.
-        """
-        parts = urlsplit(url)
-        segments = [s for s in parts.path.split("/") if s]
-        if segments and segments[0] in _LANGUAGES:
-            segments = segments[1:]
-        query = dict(parse_qsl(parts.query))
-        criteria = query.get("criteria", "")
-
-        components = []
-        if (
-            len(segments) >= 2
-            and segments[0] not in _NON_CITY_SEGMENTS
-            and not _CITY_IN_CRITERIA.search(criteria)
-        ):
-            components.append(f"city={segments[0]}")
-        if segments:
-            components.append(f"requirement={segments[-1]}")
-        if criteria:
-            components.append(criteria)
-
-        sort = query.get("sort", "").upper() or None
-        return " ".join(components), sort
-
     async def _search(
-        self, raw_search: str, sort: str | None
+        self, raw_search: str, cutoff: datetime
     ) -> AsyncIterator[JobOffer]:
-        """POST rawSearch page by page until past totalPages / empty."""
         page = 1
         while True:
             params = (
                 f"page={page}&limit={_PAGE_LIMIT}"
-                "&salaryCurrency=PLN&salaryPeriod=MONTH"
+                "&salaryCurrency=PLN&salaryPeriod=MONTH&sort=NEWEST"
             )
-            if sort:
-                params += f"&sort={sort}"
             data = await http.http_post_json(
                 f"{_SEARCH_URL}?{params}",
                 {"rawSearch": raw_search},
                 headers={"Content-Type": "application/postingSearch+json"},
-                ttl=http.LISTINGS_TTL,  # listing: fresh within the hour
+                ttl=http.LISTINGS_TTL,
             )
             postings = data.get("postings") or []
+            if not postings:
+                return
             for posting in postings:
+                posted = posting["posted"]
+                renewed = posting.get("renewed")
+                effective_ms = renewed if renewed else posted
+                effective = parse_epoch_ms(effective_ms)
+                if effective < cutoff:
+                    return  # NEWEST-ordered: the rest are older
                 yield await self._offer(posting)
-            if not postings or page >= data.get("totalPages", 0):
+            if page >= data.get("totalPages", 0):
                 return
             page += 1
 
     async def _offer(self, posting: dict) -> JobOffer:
-        """Map a listing item to a JobOffer (one detail fetch for stack
-        and description, shared)."""
         slug = posting["url"]
         posted = posting["posted"]
         renewed = posting.get("renewed")
         detail = await self._detail(slug)
+        raw_levels = posting.get("seniority") or []
+        if isinstance(raw_levels, str):
+            raw_levels = [raw_levels]
         return JobOffer(
-            # `url` slug: stable identity AND the detail-fetch key —
-            # a slugified `id` can differ and fail to resolve.
             job_id=slug,
             jobboard_name=self.name,
             position_name=posting["title"],
@@ -148,13 +133,12 @@ class NoFluffJobs(JobBoard):
                 else None
             ),
             technology_stack=self._stack(detail),
+            seniority=sen.normalize_many(raw_levels),
             description=self._description(detail),
         )
 
     @staticmethod
     async def _detail(slug: str) -> dict:
-        """Full offer detail (the listing has no description-ish key at
-        all and only a 3-item tech preview)."""
         detail = await http.http_get_json(f"{_API_URL}/posting/{slug}")
         if detail.get("status") == "DOES_NOT_EXIST":
             raise ValueError(f"nofluffjobs.com: detail missing for {slug!r}")
@@ -162,7 +146,6 @@ class NoFluffJobs(JobBoard):
 
     @staticmethod
     def _stack(detail: dict) -> list[str]:
-        """Full required (musts) + optional (nices) technologies."""
         requirements = detail.get("requirements") or {}
         return (
             [must["value"] for must in requirements.get("musts") or []]
@@ -171,15 +154,6 @@ class NoFluffJobs(JobBoard):
 
     @staticmethod
     def _description(detail: dict) -> str:
-        """Description mirroring the offer page's sections, in the
-        page's own order, each under its site heading (fixed chrome of
-        the /pl/ pages, live-verified 2026-12-06 on the Addepto offer):
-        requirements prose, daily tasks, main description, methodology,
-        office perks, benefits. Empty sections are skipped, like the
-        page hides empty panels. musts/nices chips ("Obowiązkowe"/
-        "Mile widziane") stay excluded — covered by technology_stack —
-        and essentials/workProfile/equipment are structured extras, not
-        prose (docs/hosts/nofluffjobs.com.md)."""
         daily_tasks = _clean_list(
             (detail.get("specs") or {}).get("dailyTasks")
         )
@@ -190,15 +164,13 @@ class NoFluffJobs(JobBoard):
             for entry in detail.get("methodology") or []
             if isinstance(entry, dict) and entry.get("name")
         ]
-
         parts = []
         requirements = (detail.get("requirements") or {}).get("description")
         if requirements:
             parts.append(f"<h2>Opis wymagań</h2>\n{requirements}")
         if daily_tasks:
             parts.append(
-                "<h2>Zakres obowiązków</h2>\n"
-                + _html_list(daily_tasks)
+                "<h2>Zakres obowiązków</h2>\n" + _html_list(daily_tasks)
             )
         main = (detail.get("details") or {}).get("description")
         if main:

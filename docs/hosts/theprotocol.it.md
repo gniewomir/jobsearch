@@ -258,3 +258,90 @@ Total: **one endpoint for listing + one endpoint for details**, plain `curl`, no
 - No IP blocking observed. A burst of 15 back-to-back search POSTs returned 200 every time (no 429); rate-limit behavior under heavy sustained load is unverified, but `__cf_bm` (Cloudflare bot management cookie) is set, so aggressive parallelism could eventually trip it — keep request rate modest and re-fetch `/csrf-token` if a 401/403 appears.
 - **Transient Cloudflare `error code: 1010` ban (observed live 2026-12-04)**: a burst of ~10–15 rapid `GET /offers/{id}` requests in quick succession triggered `HTTP 403` with body `error code: 1010` ("access banned based on your browser's signature" — a TLS-fingerprint WAF rule, same family as it.pracuj.pl's gate) on *all* detail fetches, while `POST /offers/_search` kept returning 200. The ban lifted by itself after a few minutes. `curl_cffi` with `impersonate='chrome'` (already used for it.pracuj.pl) bypassed it immediately. So: pace per-offer detail fetches (needed anyway for the full technology stack), and switch to curl_cffi/impersonation if 1010s appear.
 - Stealth/proxies: **not needed** as long as you use the API subdomain.
+
+## Query construction & value enumeration (2026-12-06)
+
+Investigated 2026-12-06 by live probing `apus-api.theprotocol.it` with plain curl (browser UA; ~40 polite requests, `pageSize=1` for count probes). Full board baseline that day: **`offersCount: 3861`**. Context: evaluating design (A) parse arbitrary user URLs vs (B) generate queries from canonical dimensions (technologies, cities, work modes, seniority).
+
+### Q1 — query surface per dimension (re-verified, unchanged)
+
+All filter dimensions travel as **JSON body fields on `POST /offers/_search`** — the `/filtry/...` URL is SEO packaging only (segment grammar in the section above, still valid):
+
+| Dimension | Body field | Value format | Live-verified 2026-12-06 |
+|---|---|---|---|
+| Technology | `expectedTechnologies` / `excludedTechnologies` / `niceToHaveTechnologies` | display name, **case-insensitive** (`"JavaScript"` ≡ `"javascript"`, both → 149) | ✅ |
+| City | `cities` | urlName (`"krakow"`) or display name (`"Kraków"`) — both → 535; **objects → DANGEROUS, see Q3** | ✅ |
+| Work mode | `workModeCodes` | English code (`home-office`/`hybrid`/`full-office`); Polish urlName `"zdalna"` → **0** (not accepted); numeric `1` → 0 | ✅ |
+| Seniority | `positionLevelIds` | numeric id (trainee=1, assistant=3, junior=17, mid=4, senior=18, expert=19, lead=5, manager=20, head=6, executive=21) | ✅ |
+
+### Q2 — value enumeration: the API has a public dictionary endpoint
+
+**`GET https://apus-api.theprotocol.it/dictionary/{name}`** — no cookies, no browser UA, no antiforgery needed (200 with curl defaults). The route exists but is undocumented; a wrong name leaks the full list:
+
+```
+$ curl -sS 'https://apus-api.theprotocol.it/dictionary/cities'
+Unknown dictionary name: cities. Valid values are: workModes, contractTypes, locations,
+positionLevels, technologies, specializations
+```
+
+(HTTP 400 for unknown dictionary names; 404 only for unknown top-level paths.) Per-dimension verdict:
+
+| Dimension | Enumerable? | Vector + shape |
+|---|---|---|
+| Technologies | **Yes** | `GET /dictionary/technologies` → **302 entries** `{"code": "75", "name": ".NET", "isFavorite": true}` — `name` is exactly the `expectedTechnologies` value (display names, opaque: `"Apache Kafka"`, `"SAP HCM (Human Capital Management)"`, `"COBOL"`). |
+| Work modes | **Yes** | `GET /dictionary/workModes` → 3 entries `{"code": "home-office", "name": "zdalna"}` — `code` is the filter value. |
+| Specializations | **Yes** | `GET /dictionary/specializations` → ~25 entries `{"code": "backend", "name": "Backend"}` — `code` is the filter value. |
+| Cities | **Partially / open dictionary** | `GET /dictionary/locations` → only **21 popular cities** `{"code": "282", "name": "Kraków"}` (codes are NOT the filter format — `cities: ["282"]` → 0). But the filter is **open**: any city present on the board resolves — `cities: ["skarzysko-kamienna"]` (not in the 21) → 2 offers, and the `filters` echo canonicalizes it (`displayName: "Skarżysko-Kamienna"`). Validation oracle: a **resolved** city echoes back a different `displayName`/`urlName` than the input; an invalid one (`"atlantis"`) echoes the raw string verbatim. Discovery = aggregate `workplace` values from scraped offers. |
+| Seniority | **Not via API dictionary** | `GET /dictionary/positionLevels` → a *different, coarser* model: 4 entries `{"itName": "junior", "code": "1", "name": "młodszy specjalista (Junior)"}` (junior/mid/senior-expert/leadership). Its codes do NOT match the filter id space — the filter ids (trainee=1 … executive=21) come from the SSR dictionary (prior recon). Additionally discovered live: **`positionLevelIds: [2]` is a hidden 10th id = "blue collar"** (the 1 matching offer carries `positionLevels: [{"value": "blue collar"}]`). |
+| Contract types | **Dictionary ≠ filter** | `GET /dictionary/contractTypes` → `{"code": "1", "name": "umowa o pracę"}, {"code": "2", "name": "kontrakt B2B"}` — but the filter does NOT obey these codes: `typesOfContractIds: [1]` → 13 offers, `[2]` → 209, while in-the-wild listing `typesOfContracts[].id` values are **0–3** (`[0]` → 2305, `[3]` → 2203, `[1]` → 13, `[2]` → 209). Offer details name only "umowa o pracę"/"kontrakt B2B" (no ids). Vocabulary unclear — treat as not reliably enumerable. |
+| Regions | **No** | `regionsOfWorld` has no API dictionary (not among the 6 valid names); SSR-only (challenged). Invalid `"mars"` → 0. |
+| Keywords | Free text (open by design) | — |
+
+Also verified 2026-12-06: `robots.txt` (bypasses Cloudflare) still lists only offer sitemaps (`/sitemap_index.xml`, `/sitemaps/CurrentOffers/sitemap_index.xml`) — both remain **403-challenged** for curl, and neither robots nor any reachable surface exposes `/filtry/` landing pages. Sitemap is not an enumeration vector.
+
+### Q3 — invalid-value behavior per dimension
+
+Probed with nonsense values, compared against the full-board 3861:
+
+| Probe | Result | Classification |
+|---|---|---|
+| `expectedTechnologies: ["CobolXYZ"]` | **0 offers**; echo repeats `["CobolXYZ"]` verbatim | (iii) empty set — distinguishable from ignored, indistinguishable from no-match without the dictionary |
+| `expectedTechnologies: ["COBOL"]` (valid, rare — in dictionary) | **3 offers** | confirms 0 ≠ ignored: check dictionary membership + `offersCount` |
+| `cities: ["atlantis"]` | **0 offers**; echo `{"displayName": "atlantis", "urlName": "atlantis"}` (unresolved) | (iii) + (iv): the echo IS a validity oracle (resolved cities get canonical `displayName`) |
+| `positionLevelIds: [999]` | **0 offers**; echo omits the field | (iii) |
+| `workModeCodes: ["space-office"]` | **0 offers** | (iii) |
+| `specializationsCodes: ["unicorn-herding"]` | **0 offers** | (iii) |
+| `typesOfContractIds: [999]` | **0 offers** | (iii) |
+| **`positionLevelIds: ["junior"]` (string, not int)** | **3861 — SILENTLY IGNORED, FULL BOARD** | (ii) DANGEROUS |
+| **`expectedTechnologies: [["JavaScript"]]` (nested array)** | **3861 — SILENTLY IGNORED, FULL BOARD** | (ii) DANGEROUS |
+| `typesOfContractIds: ["1"]` (numeric string) | 13 = same as int 1 | coerced (inconsistent with the above!) |
+
+Net: **well-typed but unknown values → 0 results everywhere (no dimension ignores unknown values), so validation is reliable via `offersCount` + echo** — BUT **type-shape errors are silently dropped and return the full board**. This is the same trap as the previously documented city-object collapse (`{"displayName":...,"urlName":...}` objects → whole board). `positionLevelIds` is the sharpest edge: a seniority *string* id yields 3861 offers as if unfiltered. No dimension returns an explicit 4xx for a bad value.
+
+### Q4 — slug→display mapping & URL grammar limits
+
+- `expectedTechnologies` is **case-insensitive** (`"javascript"`, `"cobol"` resolve identically to `"JavaScript"`/`"COBOL"`), so the hardcoded `_TECH_DISPLAY_NAMES` table matters only where the `/filtry` slug differs from the lowercased display name in **more than case**: **hyphenated slugs do NOT resolve** — `"apache-kafka"` → 0 offers while `"Apache Kafka"` → 35 (and `"machine learning"` with a space → 12). Since the filtry slug presumably hyphenates multi-word techs (main domain unverifiable — challenged), the robust derivation is: `slug.replace('-', ' ')` then **case-insensitive match against `GET /dictionary/technologies` names** (302 entries). The handcrafted table can be replaced by this dictionary lookup (keep as fallback only). Tech dictionary `code` values are NOT accepted (`["75"]` → 0).
+- The `/filtry` URL grammar **cannot express**: `keywords`, `typesOfContractIds`, `regionsOfWorld`, `specializationsCodes`, `niceToHaveTechnologies`, `onlyWithProjectDescription`, `isSupportingUkraine` — only tech (`{tech}` + `?et=`), levels (`;t/`), city-or-remote (`;p/`), work modes (`;wp/`), `;rw`. A user pasting URLs can never configure keywords/contracts/regions; a canonical-config design can (directly in the JSON body).
+
+### Verdict — design (A) vs (B) for this host
+
+**(B) generate queries from canonical config is clearly better here.** The API is body-driven and every core dimension is enumerable or validatable without any URL grammar: technologies via `/dictionary/technologies` (302 names), work modes via `/dictionary/workModes`, cities via the echo-resolution oracle (open dictionary, 21 popular seeds from `/dictionary/locations`), seniority via the known SSR id list (1,3,17,4,18,19,5,20,6,21 — plus hidden `2`="blue collar"). Generating the JSON body directly also unlocks keywords/contracts/regions that URLs cannot express.
+
+If (A) is kept for this host anyway, validate every parsed value before sending: exact `str` types (ints for `positionLevelIds`!), dictionary membership for techs/modes, echo-oracle check for cities — and treat `offersCount ≈ full board` as a config bug, not a result.
+
+**Top traps:**
+1. **Type-shape errors silently return the FULL BOARD** (`positionLevelIds: ["junior"]` → 3861; city objects; nested arrays) — validate types client-side, never send unvalidated casts.
+2. Unknown-but-well-typed values give **0 results with no error** — indistinguishable from no-match; validate via dictionaries + echo, not by result count alone.
+3. **API dictionaries are not all filter dictionaries**: `/dictionary/positionLevels` (codes 1–4, coarse) and `/dictionary/contractTypes` (codes 1–2) do NOT match the filter id spaces — only `technologies`, `workModes`, `specializations` names/codes are directly usable.
+4. Hyphenated tech slugs don't resolve (`apache-kafka` → 0); only case-insensitive display names (or hyphen→space + dictionary match) do.
+5. `cities` must be **strings** (urlName or display name) — never the dictionary objects or numeric location codes.
+6. `regionsOfWorld` and contract-type vocabularies are not enumerable via the API (SSR-only / mismatched) — if those dimensions are needed, hardcode known values and re-verify occasionally.
+
+```bash
+# enumeration recipe (2026-12-06) — no cookies, no UA needed:
+curl -sS 'https://apus-api.theprotocol.it/dictionary/technologies'   # 302 names
+curl -sS 'https://apus-api.theprotocol.it/dictionary/workModes'      # 3 codes
+curl -sS 'https://apus-api.theprotocol.it/dictionary/locations'      # 21 popular cities
+curl -sS 'https://apus-api.theprotocol.it/dictionary/specializations'
+curl -sS 'https://apus-api.theprotocol.it/dictionary/cities'         # 400: leaks valid names
+```

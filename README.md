@@ -37,10 +37,20 @@ migrated automatically on first use. To wipe the cache:
 
 All configuration lives in `config/`.
 
-### `search.txt`
+### `queries.yaml`
 
-Search URLs to scrape — one per line (`#` comments and blank lines ignored).
-A board with no URLs for its host simply yields no offers.
+Canonical, board-agnostic search definition (ADR 0002). Each board
+module generates its own API queries from these fields:
+
+* `depth_days` — search depth in days (default 7)
+* `city` — city display name (e.g. `Kraków`)
+* `technologies` — list of technology names
+* `seniority` — list of `junior | mid | senior | lead | manager | head | executive`
+
+Two queries are generated per technology: one scoped to the city, one
+scoped to remote roles. A technology a board cannot express is skipped
+for that board with a warning. See `config/AGENTS.md` for the full
+schema and seniority fold rules.
 
 ### Keyword files
 

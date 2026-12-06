@@ -3,36 +3,29 @@
 No public JSON API exists: search pages are server-rendered Next.js
 (App Router) documents whose whole result set — the per-job objects and
 a pagination marker — lives inside `self.__next_f.push(...)` script
-chunks (the RSC "flight" payload). Concatenating the chunks' string
-arguments reconstructs the flight stream; each job is then located by
-its `{"id":<digits>,"uid"` prologue, cut out with a brace-depth scan and
-json-decoded individually (verified approach, docs/hosts/czyjesteldorado.pl.md).
+chunks (the RSC "flight" payload). Queries are generated from the
+canonical search config (ADR 0002) as /search?tag[]=…&city[]=… /
+workMode[]=remote URLs with exact facet values (always `[]`, exact
+case) so the silent-ignore trap cannot trigger.
 
 The listing payload already carries everything needed per job — title,
 company, keywords, `postedAt` epoch and the full description — so no
-per-offer requests are made (one exception: an ultra-fresh offer can
-briefly appear in the listing with empty description sections during
-aggregator enrichment lag — its own /praca/<id>-<slug> page is fetched
-as a fallback then, see docs/hosts/czyjesteldorado.pl.md). Canonical
-offer URLs are the on-site `/praca/<id>-<slug>` pages; the
-`/redirect/<uid>` interstitial is affiliate-billed (CPC) and
-rate-limited and is never touched. No renewal timestamp exists anywhere
-in the payload, so renewed_at is always None.
-
-Long description strings arrive in the flight stream as chunked T rows
-and are referenced from the job JSON as "$<hex>" — _flight_texts +
-_hydrate resolve them (without that, ~1/3 of descriptions silently
-degrade to 3-char placeholders, verified in the host doc).
+per-offer requests are made (one exception: enrichment-lag fallback to
+/praca/<id>-<slug>). No renewal timestamp exists, so renewed_at is
+always None. See docs/hosts/czyjesteldorado.pl.md.
 """
 from __future__ import annotations
 
 import json
 import re
 from typing import AsyncIterator
+from urllib.parse import urlencode
 
 from . import http
+from . import queries as search_queries
+from . import seniority as sen
+from . import vocab
 from .base import JobBoard, JobOffer, parse_epoch
-from .searches import urls_for
 
 # Script bodies: self.__next_f.push([<n>,"<escaped flight chunk>"]).
 _FLIGHT_CHUNK_RE = re.compile(r"self\.__next_f\.push\((\[.*?\])\)</script>", re.S)
@@ -223,26 +216,66 @@ class CzyJestEldorado(JobBoard):
 
     name = "czyjesteldorado.pl"
 
+    def _search_urls(self, cfg, board_vocab: vocab.BoardVocab) -> list[str]:
+        levels = sen.expand(list(cfg.seniority), sen.ELDO_NFJ_VALUES)
+        for value in sen.unmappable(list(cfg.seniority), sen.ELDO_NFJ_VALUES):
+            vocab.warn_skip(self.name, "seniority", value)
+        city = board_vocab.resolve_city(cfg.city) or cfg.city
+        depth = f"{cfg.depth_days}d"
+        out: list[str] = []
+        for tech in cfg.technologies:
+            tag = board_vocab.resolve_tech(tech)
+            if tag is None:
+                vocab.warn_skip(self.name, "technology", tech)
+                continue
+            # city-scoped (any work mode)
+            city_params: list[tuple[str, str]] = [
+                ("postedWithin", depth),
+                ("tag[]", tag),
+                ("city[]", city),
+                ("sort", "newest"),
+            ]
+            for level in levels:
+                city_params.append(("seniority[]", level))
+            out.append(
+                "https://czyjesteldorado.pl/search?"
+                + urlencode(city_params, safe="")
+            )
+            # remote-scoped
+            remote_params: list[tuple[str, str]] = [
+                ("postedWithin", depth),
+                ("tag[]", tag),
+                ("workMode[]", "remote"),
+                ("sort", "newest"),
+            ]
+            for level in levels:
+                remote_params.append(("seniority[]", level))
+            out.append(
+                "https://czyjesteldorado.pl/search?"
+                + urlencode(remote_params, safe="")
+            )
+        return out
+
     async def offers(self) -> AsyncIterator[JobOffer]:
-        for search_url in urls_for(self.name):
+        cfg = search_queries.get()
+        board_vocab = await vocab.for_host(self.name)
+        for search_url in self._search_urls(cfg, board_vocab):
             async for offer in self._offers_for_query(search_url):
                 yield offer
 
     async def _offers_for_query(self, search_url: str) -> AsyncIterator[JobOffer]:
         page = 1
         while True:
+            sep = "&" if "?" in search_url else "?"
             html = (await http.http_get(
-                f"{search_url}&page={page}", ttl=http.LISTINGS_TTL,
-            )).decode("utf-8")  # listing: fresh within the hour
+                f"{search_url}{sep}page={page}", ttl=http.LISTINGS_TTL,
+            )).decode("utf-8")
             payload = _flight_payload(html)
             jobs = _job_objects(payload)
             texts = _flight_texts(payload)
             for job in jobs:
                 yield await self._offer(_hydrate(job, texts))
             next_page = _next_page(payload)
-            # 0 jobs or nextPage:null both mean the query is exhausted;
-            # a too-high page is HTTP 200 with 0 jobs, so overfetching is
-            # harmless — but never loop on a bogus marker.
             if not jobs or next_page is None or next_page <= page:
                 return
             page = next_page
@@ -250,16 +283,18 @@ class CzyJestEldorado(JobBoard):
     async def _offer(self, job: dict) -> JobOffer:
         company = job.get("company") or {}
         url = f"https://czyjesteldorado.pl/praca/{job['id']}-{job['slug']}"
+        raw_level = job.get("seniority")
+        levels = [raw_level] if isinstance(raw_level, str) else (raw_level or [])
         return JobOffer(
             job_id=str(job["id"]),
             jobboard_name=self.name,
             position_name=job["title"],
             company_name=company.get("name", ""),
-            # canonical on-site page — never the affiliate /redirect/<uid>
             url=url,
             published_at=parse_epoch(job["postedAt"]),
-            renewed_at=None,  # no renewal timestamp exists in the payload
+            renewed_at=None,
             technology_stack=list(job.get("keywords") or []),
+            seniority=sen.normalize_many(levels),
             description=await self._description(job, url),
         )
 

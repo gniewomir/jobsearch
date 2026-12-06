@@ -7,7 +7,13 @@ in AGENTS.md; syntax violations fail fatally at construction time.
 """
 from .base import KeywordSpec, contains_keyword, offer_texts
 from .rules import KeywordRule, parse_keyword_file
-from .specs import BlacklistCompany, BlacklistTech, BlacklistTitle, Whitelist
+from .specs import (
+    BlacklistCompany,
+    BlacklistTech,
+    BlacklistTitle,
+    Seniority,
+    Whitelist,
+)
 
 __all__ = [
     "BlacklistCompany",
@@ -15,6 +21,7 @@ __all__ = [
     "BlacklistTitle",
     "KeywordRule",
     "KeywordSpec",
+    "Seniority",
     "Whitelist",
     "contains_keyword",
     "offer_texts",

@@ -1,0 +1,42 @@
+# Canonical search definition — board-agnostic. Each board module
+# resolves these values against its own live vocabularies and
+# generates its queries (docs/hosts/*.md, "Query construction &
+# value enumeration"). Malformed file or unknown values are fatal.
+#
+# Two queries are generated per technology × seniority set:
+#   1. scoped to the city (any work mode)
+#   2. scoped to remote roles
+# The union is "bound to the configured city ∪ remote-capable anywhere".
+
+# Search depth in days. Some boards accept only fixed windows
+# (1 | 3 | 7 | 14 | 30); other values are snapped up to the nearest
+# supported one. Default: 7.
+depth_days: 7
+
+# City as a canonical display name ("Kraków"), resolved per board.
+# Remote and hybrid roles are included by default
+city: Kraków
+
+# Free-form technology names, resolved per board against that board's
+# live technology dictionary. A technology with no match on a board is
+# skipped for that board with a warning (skips are reported, not silent).
+# note: justjoinit folds TypeScript and JavaScript into JavaScript
+technologies:
+  - JavaScript
+  - TypeScript
+  - PHP
+  - Python
+
+# Canonical seniority vocabulary:
+#   junior | mid | senior | lead | manager | head | executive
+# Silent folds, by design:
+#   junior    includes trainee-level offers (trainee, intern, Staż)
+#             and assistant-level offers
+#   senior    includes expert-level offers
+#   executive includes c_level offers
+# Boards expose subsets of the ladder; values a board cannot express
+# are dropped from that board's queries (with a warning) and still
+# enforced by the post-scrape filter.
+seniority:
+  - mid
+  - senior

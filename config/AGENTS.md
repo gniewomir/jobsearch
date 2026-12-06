@@ -23,5 +23,15 @@
 ## vote_down.txt
 * list of keywords that will award job with lower score - sorting it lower
 
-## search.txt
-* list of search queries to scrape from
+## queries.yaml
+* canonical, board-agnostic search definition (ADR 0002)
+* keys (all required except depth_days which defaults to 7):
+  * `depth_days` — positive integer; search depth in days
+  * `city` — non-empty string; canonical city display name (e.g. `Kraków`)
+  * `technologies` — non-empty list of technology name strings
+  * `seniority` — non-empty list; each entry must be one of
+    `junior | mid | senior | lead | manager | head | executive`
+* unknown keys, wrong types, empty lists, or unknown seniority values
+  are a fatal error
+* the file exposes zero board-specific information — value mappings
+  live in board modules

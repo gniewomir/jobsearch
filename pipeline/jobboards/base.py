@@ -33,6 +33,8 @@ class JobOffer:
     renewed_at: datetime | None = None
     # technology stack, if it can be established - both required and optional technologies
     technology_stack: list[str] = field(default_factory=list)
+    # canonical seniority values (ADR 0002 ladder), empty when unknown
+    seniority: list[str] = field(default_factory=list)
     # job description, if it can be established - raw HTML or markdown
     # depending on the host (see docs/hosts/ for per-board extraction
     # and composition), empty when not extracted

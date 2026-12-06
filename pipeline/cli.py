@@ -45,8 +45,15 @@ from markdownify import MarkdownConverter
 
 from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
 from pipeline.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
-from pipeline.filter import BlacklistCompany, BlacklistTech, BlacklistTitle, Whitelist
+from pipeline.filter import (
+    BlacklistCompany,
+    BlacklistTech,
+    BlacklistTitle,
+    Seniority,
+    Whitelist,
+)
 from pipeline.jobboards import BOARDS, JobBoard, JobOffer
+from pipeline.jobboards.queries import get as get_search_config
 from pipeline.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -58,8 +65,6 @@ DESCRIPTION_MARKDOWN = MarkdownConverter(
 )
 
 app = typer.Typer(help="Scrape IT job offers from Polish job boards.", no_args_is_help=True)
-
-
 
 
 @app.callback()
@@ -102,6 +107,8 @@ def pipeline_command(
         return parsed, parsed
 
     start, end = resolve_target(day)
+    # Fail fast on a malformed queries.yaml before any HTTP work.
+    get_search_config()
     asyncio.run(run_pipeline(start, end))
 
 @app.command(name="cache-clear")
@@ -120,7 +127,13 @@ async def run_pipeline(start: date, end: date) -> int:
         f"{start.isoformat()}" if start == end else f"{start.isoformat()}-{end.isoformat()}"
     )
     output_path = Path(f"data/{period}.txt")
-    specs = [BlacklistTitle(), BlacklistCompany(), BlacklistTech(), Whitelist()]
+    specs = [
+        BlacklistTitle(),
+        BlacklistCompany(),
+        BlacklistTech(),
+        Whitelist(),
+        Seniority(),
+    ]
     deduplicator = OfferDeduplicator()
     score_calculator = ScoreCalculator()
 
@@ -167,7 +180,7 @@ async def run_pipeline(start: date, end: date) -> int:
             return offer
         return replace(offer, description=clean_description(offer.description))
 
-    # normalize every accepted description to markdown.
+    # normalize descriptions to markdown.
     # Boards deliver raw HTML, plain text or markdown
     accepted = [with_markdown_description(offer) for offer in accepted]
 
