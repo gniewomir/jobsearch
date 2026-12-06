@@ -1,2 +1,6 @@
+# contracting platform
 "NETGURU S.A."
 QTalents.ai
+# been there
+"Pragmatic Coders"
+"Swing Dev"|"Swing Development"

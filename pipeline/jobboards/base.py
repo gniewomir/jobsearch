@@ -33,6 +33,9 @@ class JobOffer:
     renewed_at: datetime | None = None
     # technology stack, if it can be established - both required and optional technologies
     technology_stack: list[str] = field(default_factory=list)
+    # job description, if it can be established - raw HTML for some hosts
+    # (see docs/hosts/ for per-board extraction and composition), empty when not extracted
+    description: str = ""
     score: int = 0
 
 class JobBoard(ABC):
@@ -69,3 +72,46 @@ def parse_epoch(seconds: int | float) -> datetime:
 def parse_epoch_ms(milliseconds: int | float) -> datetime:
     """Parse a Unix epoch timestamp in milliseconds as timezone-aware UTC."""
     return datetime.fromtimestamp(float(milliseconds) / 1000.0, tz=timezone.utc)
+
+
+def render_section_model(model: dict) -> str:
+    """Renderable text of one Grupa Pracuj render-model section entry
+    (it.pracuj.pl offer.sections[] / theprotocol.it jsonSections share
+    the same shape). multi-paragraph -> newline-joined paragraphs,
+    bullets -> newline-joined bullets, open-dictionary(-with-icons) ->
+    item names comma-joined (customItems last, matching the flattened
+    plainText order), percentages -> "80% New features". Returns '' for
+    models that are not prose (gallery) or unrecognized — callers then
+    fall back to the matching flat textSection's plainText."""
+    kind = model.get("modelType")
+    if kind == "multi-paragraph":
+        paragraphs = [
+            paragraph.strip()
+            for paragraph in model.get("paragraphs") or []
+            if isinstance(paragraph, str) and paragraph.strip()
+        ]
+        return "\n".join(paragraphs)
+    if kind == "bullets":
+        bullets = [
+            bullet.strip()
+            for bullet in model.get("bullets") or []
+            if isinstance(bullet, str) and bullet.strip()
+        ]
+        return "\n".join(bullets)
+    if kind in ("open-dictionary", "open-dictionary-with-icons"):
+        names = [
+            item.get("name")
+            for item in (model.get("items") or [])
+            + (model.get("customItems") or [])
+            if isinstance(item, dict) and item.get("name")
+        ]
+        return ", ".join(names)
+    if kind == "percentages":
+        parts = model.get("parts") or []
+        return ", ".join(
+            f"{part.get('percent')}% {part.get('text') or ''}".strip()
+            for part in parts
+            if isinstance(part, dict)
+            and (part.get("percent") is not None or part.get("text"))
+        )
+    return ""

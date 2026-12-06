@@ -15,8 +15,11 @@ and field mappings in docs/hosts/it.pracuj.pl.md):
 * GET /offer/{offerId}/composed?languageCode=pl — full offer detail.
   This one path IS TLS-fingerprint-gated (403 for urllib even with
   browser headers) and goes through curl_cffi Chrome impersonation.
-  The full technology stack (required + optional) lives there; the
-  listing only exposes the required technologies.
+  The full technology stack (required + optional) and the full
+  description live there; the description is rebuilt from
+  offer.sections[] — the same render model the offer page uses — so
+  section order and headings match the page. The listing only exposes
+  the required technologies and 246-char description teasers.
 
 Search URLs use pracuj's mixed path+query grammar, e.g.
 https://it.pracuj.pl/praca/krakow;wp/ostatnich%207%20dni;p,7?rd=30&wm=home-office,full-office,hybrid&itth=40
@@ -37,7 +40,7 @@ from typing import AsyncIterator
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from . import http
-from .base import JobBoard, JobOffer, parse_iso_datetime
+from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
 from .searches import urls_for
 
 API_BASE = "https://massachusetts.pracuj.pl"
@@ -64,6 +67,23 @@ _NEXT_DATA_RE = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
     re.S,
 )
+# sectionTypes of the flat textSections fallback that are not prose:
+# technologies-* are covered by technology_stack, recruitment-stages is
+# process meta, about-us-gallery is a photo-gallery stub
+# (docs/hosts/it.pracuj.pl.md)
+_DESC_SKIP_SECTION_TYPES = frozenset({
+    "technologies-expected",
+    "technologies-optional",
+    "technologies-os",
+    "recruitment-stages",
+    "about-us-gallery",
+})
+# sectionTypes of the offer.sections[] render model that never belong
+# in the description: `technologies` (the whole parent — technology_stack)
+# and `recruitment-stages` (hiring process, not the job)
+_DESC_SKIP_SECTIONS = frozenset({"technologies", "recruitment-stages"})
+# subsection types skipped inside a kept section (photo gallery)
+_DESC_SKIP_SUBSECTIONS = frozenset({"about-us-gallery"})
 
 
 # resolved workplace slug -> API name; a plain dict because the
@@ -199,6 +219,9 @@ class ItPracujPl(JobBoard):
             job_id = self._offer_id(offer)
             if job_id is None:
                 continue
+            # one detail fetch shared by the technology stack and the
+            # description (both are listing-insufficient)
+            detail = await self._detail(job_id)
             yield JobOffer(
                 job_id=job_id,
                 jobboard_name=self.name,
@@ -207,7 +230,8 @@ class ItPracujPl(JobBoard):
                 url=offer.get("offerAbsoluteUri") or "",
                 published_at=published_at,
                 renewed_at=renewed_at,
-                technology_stack=await self._technology_stack(job_id),
+                technology_stack=self._technology_stack(detail),
+                description=self._description(detail),
             )
 
     @staticmethod
@@ -219,12 +243,18 @@ class ItPracujPl(JobBoard):
         return match.group(1) if match else None
 
     @staticmethod
-    async def _technology_stack(job_id: str) -> list[str]:
-        """Full required+optional technologies — the listing carries only
-        the required subset, so every offer needs a detail fetch (that
-        endpoint is TLS-gated, hence cffi_get_json). An absent
-        technologies-optional section simply means no optional techs."""
-        detail = await http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
+    async def _detail(job_id: str) -> dict:
+        """Full offer detail — the listing carries only the required
+        technologies and 246-char description teasers, so every offer
+        needs this fetch (the endpoint is TLS-gated, hence
+        cffi_get_json)."""
+        return await http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
+
+    @staticmethod
+    def _technology_stack(detail: dict) -> list[str]:
+        """Full required+optional technologies from the detail's
+        textSections. An absent technologies-optional section simply
+        means no optional techs."""
         sections = (detail.get("offer") or {}).get("textSections") or []
         stack: list[str] = []
         for section in sections:
@@ -242,3 +272,59 @@ class ItPracujPl(JobBoard):
                 if name and name not in stack:
                     stack.append(str(name))
         return stack
+
+    @staticmethod
+    def _description(detail: dict) -> str:
+        """Description rebuilt from offer.sections[] — the same model the
+        offer page renders from: sections in page order, each headed by
+        the employer's own title (title texts are per-offer; sections are
+        identified by sectionType, never by matching title strings) with
+        its subsections inline. `technologies` (technology_stack) and
+        `recruitment-stages` are skipped. Falls back to the flat
+        textSections walk if the render model is ever absent."""
+        offer = detail.get("offer") or {}
+        sections = offer.get("sections") or []
+        if not sections:
+            return ItPracujPl._flat_description(offer)
+        plain_by_type = {
+            section.get("sectionType"): section.get("plainText", "")
+            for section in offer.get("textSections") or []
+        }
+
+        def block(section: dict) -> str:
+            """Title + own content + subsection blocks of one section,
+            '' when nothing renderable survived (gallery-only, ...)."""
+            pieces: list[str] = []
+            title = (section.get("title") or "").strip()
+            if title:
+                pieces.append(title)
+            text = render_section_model(section.get("model") or {})
+            if not text:
+                text = plain_by_type.get(section.get("sectionType") or "", "")
+            if text:
+                pieces.append(text)
+            for sub in section.get("subSections") or []:
+                if sub.get("sectionType") in _DESC_SKIP_SUBSECTIONS:
+                    continue
+                pieces.append(block(sub))
+            return "\n".join(pieces)
+
+        blocks = [
+            block(section)
+            for section in sections
+            if section.get("sectionType") not in _DESC_SKIP_SECTIONS
+        ]
+        return "\n\n".join(text for text in blocks if text)
+
+    @staticmethod
+    def _flat_description(offer: dict) -> str:
+        """Fallback composition from the flat textSections: plainText of
+        every non-skipped sectionType, response order — used only if the
+        sections[] render model is absent (never seen in samples)."""
+        sections = offer.get("textSections") or []
+        return "\n\n".join(
+            section["plainText"]
+            for section in sections
+            if section.get("sectionType") not in _DESC_SKIP_SECTION_TYPES
+            and section.get("plainText")
+        )

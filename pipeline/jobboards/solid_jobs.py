@@ -9,8 +9,11 @@ filter parameters — the SPA applies the URL's route matrix params
 (`/offers/it;subcategories=JavaScript;remotePossible=Zdalnie`) entirely
 client-side — so this module fetches the list once per offers() call
 and replicates the filtering locally, per query. The listing carries
-everything JobOffer needs (stack included), so no per-offer detail
-fetches happen. See docs/hosts/solid.jobs.md.
+identity, dates and the technology stack, but no description field at
+all — so each offer additionally gets one detail fetch on
+/api/offers/{id}/{jobOfferUrl} with the `jobofferdetails` vendor
+Accept header (flags-not-status semantics: isFound/isExpired arrive
+with HTTP 200). See docs/hosts/solid.jobs.md.
 """
 from __future__ import annotations
 
@@ -26,6 +29,9 @@ _API_LIST_URL = "https://solid.jobs/api/offers?division=it"
 # negotiation) — verified in docs/hosts/solid.jobs.md.
 _LIST_HEADERS = {"Accept": "application/vnd.solidjobs.jobofferlist+json"}
 _OFFER_URL = "https://solid.jobs/offer/{id}/{slug}"
+# Details endpoint: same vendor-header gate, one request per offer.
+_DETAILS_URL = "https://solid.jobs/api/offers/{id}/{slug}"
+_DETAILS_HEADERS = {"Accept": "application/vnd.solidjobs.jobofferdetails+json"}
 
 # URL-side remotePossible vocabulary (Zdalnie/Hybrydowo/Stacjonarnie)
 # → API-side values the filter should match. The offer objects carry a
@@ -61,7 +67,7 @@ class SolidJobs(JobBoard):
             matches.sort(key=lambda o: parse_iso_datetime(o["validFrom"]),
                          reverse=True)
             for offer in matches:
-                yield _to_job_offer(offer)
+                yield await _to_job_offer(offer)
 
 
 def _matrix_params(url: str) -> dict[str, list[str]]:
@@ -102,7 +108,7 @@ def _matches(offer: dict, params: dict[str, list[str]]) -> bool:
     return True
 
 
-def _to_job_offer(offer: dict) -> JobOffer:
+async def _to_job_offer(offer: dict) -> JobOffer:
     skills = offer.get("requiredSkills") or []
     return JobOffer(
         job_id=str(offer["id"]),
@@ -117,4 +123,28 @@ def _to_job_offer(offer: dict) -> JobOffer:
         # All skill types count (expert/advanced/basic/nice-to-have);
         # requiredLanguages are excluded from the stack.
         technology_stack=[skill["name"] for skill in skills],
+        description=await _description(offer),
     )
+
+
+async def _description(offer: dict) -> str:
+    """One detail fetch per offer — the listing has no description field.
+
+    Flags arrive with HTTP 200 (flags-not-status semantics): not-found
+    and expired offers carry isFound:false / isExpired:true with
+    jobOfferDetails possibly null/empty."""
+    detail = await http.http_get_json(
+        _DETAILS_URL.format(id=offer["id"], slug=offer["jobOfferUrl"]),
+        headers=_DETAILS_HEADERS,
+    )
+    if not detail.get("isFound") or detail.get("isExpired"):
+        return ""
+    details = detail.get("jobOfferDetails") or {}
+    duties = details.get("jobDescription") or ""
+    profile = details.get("candidateProfile") or ""
+    if duties and profile:
+        # the site's own JSON-LD composition (byte-identical, verified
+        # 5/5 sampled offers) — the Polish joiner heading is hardcoded
+        # by the site even on language:en offers
+        return duties + "<br/><br/><strong>Kogo poszukujemy?</strong><br/>" + profile
+    return duties or profile

@@ -81,9 +81,50 @@ Returns the full offer object. Key fields:
 - `url` — **canonical offer URL, returned directly** (e.g. `https://justjoin.it/job-offer/braver-it-senior-full-stack-engineer-...-29338814`)
 - `body` — **the full job description as HTML** (`<p>...` string; strip tags or parse for keyword matching)
 - `requiredSkills` — array of `{skillId, name, level, group}` (e.g. `{name: "React", level: 4, group: "tech_tools"}`)
-- `niceToHaveSkills`, `languages`, `employmentTypes` (salary), `companySize`, `informationClause`, `applyUrl`, `category.key`, `city`, `countryCode`, `workplaceType`, `experienceLevel`, `publishedAt`, `expiredAt`, `canonicalSlug` (use when a multilocation slug was requested — the response tells you the canonical one)
+- `niceToHaveSkills`, `languages`, `employmentTypes` (salary), `companySize`, `informationClause`, `applyUrl`, `category.key`, `city`, `countryCode`, `workplaceType`, `experienceLevel`, `publishedAt`, `expiredAt`, `canonicalSlug`
+- **`canonicalSlug` correction (live-verified 2026-12-05):** for multilocation offers, each city variant is its own canonical offer — the detail response of every variant returns `canonicalSlug == requested slug` (checked on the EPAM 3-city offer: Gdańsk, Wrocław and Kraków variants each self-canonicalize; no field points to a single "master" variant). The earlier note ("use when a multilocation slug was requested — the response tells you the canonical one") is wrong for the current API — see the multilocation caveat in the description section below.
 
 Plain-curl check of the offer HTML page also works: `https://justjoin.it/job-offer/{slug}` returns HTTP 200 with the description text present in the raw SSR HTML (`<title>` = "position — company"), but the JSON API is cleaner.
+
+## Job offer description (`description`)
+
+**Live-verified 2026-12-05** (plain curl, 6 offers across 13 requests, English + Polish boards).
+
+**The listing response carries NO description — per-offer detail fetch is REQUIRED.** Full key enumeration of one `data[]` element (30 keys: `applyFirstVariant`, `applyMethod`, `applyUrl`, `category`, `city`, `companyLogoThumbUrl`, `companyName`, `companyProfileSlug`, `employmentTypes`, `experienceLevel`, `expiredAt`, `guid`, `hybridWorkSchedule`, `isOpenToHireUkrainians`, `isPromoted`, `isRemoteInterview`, `isSuperOffer`, `languages`, `lastPublishedAt`, `latitude`, `liveStatusesEnabled`, `locations`, `longitude`, `niceToHaveSkills`, `publishedAt`, `requiredSkills`, `slug`, `street`, `title`, `workingTime`, `workplaceType`) — **no `body`, `description`, `summary`, or snippet field, not even truncated**. So unlike dates and skills (both complete at listing level), `description` costs **1 extra HTTP request per offer** (`GET /api/candidate-api/offers/{slug}`).
+
+**`body` is the complete employer-written description, as HTML, in one blob.**
+
+- Complete: it embeds everything the employer typed — about-us intro, responsibilities, requirements, nice-to-have, benefits ("We offer"), salary notes, contact instructions — as one HTML string. There are no separate structured fields for these sections; section headings inside `body` are plain text (e.g. "Requirements") styled via classes, not semantic markup.
+- Format: HTML from a Quill editor. Observed tags across 6 bodies: only `p`, `ul`, `li`, `strong`, `em`, `br`, `a`. **Pitfall: there are no `<h1>`–`<h6>` tags — headings are `<p class="ql-header-2">` / `<p class="ql-header-3">`**; a parser looking for heading tags will find none. `<br>` appears unnormalized (`<br>`, not `<br/>`).
+- Size: 3.4–8.5 KB HTML / ~3–7 KB plain text per offer (6-offer sample). Strip tags with a whitelist-aware parser or `re.sub(r'<[^>]+>', ' ', body)` + HTML-entity unescape; the raw text needs whitespace collapsing (Quill emits copious `\n`s).
+- Language: mostly English; can be Polish or mixed (Polish diacritics found in 1/6 bodies). **The body language is independent of the `languages[]` field** — `languages=pl` is the spoken *workplace* language; two offers from the `languages=pl` result had fully English bodies. Don't infer body language from `languages`.
+
+**Other description-ish fields on the detail response — classified (all 43 keys enumerated):**
+
+| Field | Content | Belongs in `description`? |
+|---|---|---|
+| `body` | the full job description (above) | **yes — this alone** |
+| `informationClause` | RODO/GDPR data-processing clause, Polish legal boilerplate, 0.4–1.7 KB | no — legal |
+| `customConsent` | privacy-policy URL or empty string | no — legal |
+| `futureConsent` | "future recruitment" consent checkbox text, or empty | no — legal |
+| `companyProfileShortDescription` | company-profile blurb, HTML, sometimes empty (`""`) | no — company, not offer (optional prepend if wanted) |
+| `videoUrl`, `bannerUrl`, `coverImage` | media URLs, usually `null` | no — media |
+
+**Recommended DTO mapping:** `description = strip_html(detail.body)` — `body` verbatim if HTML is acceptable in the DTO. `informationClause`/`customConsent`/`futureConsent` are boilerplate (likely identical across a company's offers) and would only pollute keyword matching — exclude them.
+
+**Edge cases:**
+
+- **Multilocation offers are N separate offer objects sharing one `body`.** The EPAM 3-city offer appears in the listing as 3 elements with distinct `slug`, `guid`, `id`, `publishedAt`/`lastPublishedAt`, even distinct `requiredSkills`; each detail response has a single-element `locations[]` (its own city) and `canonicalSlug == requested slug`. `title` and `body` are byte-identical across variants (4016 chars in both Gdańsk and Kraków details). **There is no shared parent key** — dedupe description fetches by `(companyName, title)` or body hash if you don't want N identical descriptions for N locations (the detail response itself gives you no cross-variant pointer).
+- **Empty/`null` `body`: not observed** (6/6 non-empty), but treat defensively — `"body" not in d or not d["body"]` is a real possibility for malformed offers.
+- Fallback: the offer HTML page's JSON-LD (`JobPosting`) carries a `description` field with the same HTML, slightly normalized (`<br>` → `<br />`, 3894 vs 4128 chars on the framna offer) — usable without the JSON API but requires parsing a ~1 MB HTML page; the JSON API is cleaner.
+- Cost summary: dates and skills need **0** extra requests; description needs **1 per offer** (× number of location variants). At `itemsCount=100` a full page of 302 javascript offers = up to 302 detail requests — keep the polite ~1 req/s delay (see anti-bot notes).
+
+**Minimal recipe:**
+
+```bash
+curl "https://justjoin.it/api/candidate-api/offers/{slug}" \
+  -H "User-Agent: Mozilla/5.0" | jq -r '.body'
+```
 
 ## Assessing publication date
 

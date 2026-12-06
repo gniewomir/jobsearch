@@ -11,19 +11,20 @@ backend lives on the unchallenged `apus-api.theprotocol.it` host
 * the POST is antiforgery-gated: a `GET /csrf-token` hands out the
   `_stemantiforgery` + `XSRF-TOKEN` cookies that must accompany every
   search request (401 without them);
-* full technology stacks (expected + optional) and the renewal date
-  are listing-insufficient, so each offer gets a cookie-less
-  `GET /offers/{id}` detail fetch.
+* full technology stacks (expected + optional), the renewal date and
+  the description are listing-insufficient, so each offer gets a
+  cookie-less `GET /offers/{id}` detail fetch.
 """
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
 
 from . import http
-from .base import JobBoard, JobOffer, parse_iso_datetime
+from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
 from .searches import urls_for
 
 API_BASE = "https://apus-api.theprotocol.it"
@@ -69,6 +70,48 @@ _TECH_DISPLAY_NAMES = {
 #   ;wp/{workmodes}    -> workModeCodes
 #   ;rw (bare segment) -> fromExternalLocations: true
 _FILTER_URL_RE = re.compile(r"^/filtry/(?P<tech>[^;/]+)$")
+
+# Explicit order for KNOWN description sections — textSections array
+# order is not stable across offers, so known types are sorted into
+# this sequence; any other non-skipped type (work-organization-*,
+# training-space, additional-module, about-hr-*, ... — offers vary)
+# is appended after them, greedily, in response order.
+_DESC_SECTION_ORDER = (
+    "about-project",
+    "responsibilities",
+    "requirements-expected",
+    "requirements-optional",
+    "offered",
+    "benefits",
+    "about-us",
+    "about-us-description",
+    "development-practices",
+)
+# Sections that are never description prose: technologies-* (duplicated
+# by technology_stack), recruitment-stages (hiring process, not the job)
+# and about-us-gallery (boilerplate gallery caption, always empty).
+_DESC_SKIP_TYPES = frozenset({"recruitment-stages", "about-us-gallery"})
+# Page layout order of the render model (jsonSections) — the site's
+# FIXED section order, live-verified 2026-12-06 across four offer pages
+# (the jsonSections ARRAY order does not match the rendered page: e.g.
+# the Wymagania block renders first, offered precedes training-space).
+# additional-module may repeat; repeated instances keep array order.
+# Rare types with unverified slots and unknown types go last, in array order.
+_DESC_PAGE_ORDER = (
+    "requirements",
+    "responsibilities",
+    "about-project",
+    "work-organization",
+    "development-practices",
+    "additional-module",
+    "offered",
+    "training-space",
+    "benefits",
+    "work-time",
+    "about-hr-consulting-agency-client",
+    "about-us",
+    "about-us-extended",
+)
 
 # Work-mode urlName -> API `workModeCodes` value (site dictionary,
 # docs/hosts/theprotocol.it.md).
@@ -291,4 +334,86 @@ class TheProtocolIt(JobBoard):
             published_at=parse_iso_datetime(published_at) if published_at else None,
             renewed_at=renewed_at,
             technology_stack=technology_stack,
+            description=cls._description(detail),
         )
+
+    @staticmethod
+    def _description(detail: dict) -> str:
+        """Description rebuilt from the detail's jsonSections — the same
+        render model the offer page uses — so section order matches the
+        page's fixed layout (the jsonSections ARRAY order does not match
+        the rendered page) and each section is headed by its per-offer
+        title (titles are localized by the offer's language and
+        employer-customized; sections are identified by sectionType,
+        never by matching title strings). `technologies` (technology_stack),
+        recruitment-stages and about-us-gallery are skipped. Falls back
+        to the flat textSections composition when the render model is
+        absent or unparseable (jsonSections arrives as stringified JSON
+        split into single characters)."""
+        try:
+            sections = json.loads("".join(detail.get("jsonSections") or []))
+        except (TypeError, ValueError):
+            sections = []
+        if not isinstance(sections, list) or not sections:
+            return TheProtocolIt._flat_description(detail)
+        plain_by_type = {
+            section.get("type"): section.get("plainText", "")
+            for section in detail.get("textSections") or []
+        }
+
+        def block(section: dict) -> str:
+            """Title + own content + subsection blocks of one section,
+            '' when nothing renderable survived (gallery-only, ...)."""
+            pieces: list[str] = []
+            title = (section.get("title") or "").strip()
+            if title:
+                pieces.append(title)
+            text = render_section_model(section.get("model") or {})
+            if not text:
+                text = plain_by_type.get(section.get("sectionType") or "", "")
+            if text:
+                pieces.append(text)
+            for sub in section.get("subSections") or []:
+                if sub.get("sectionType") in _DESC_SKIP_TYPES:
+                    continue
+                pieces.append(block(sub))
+            return "\n".join(pieces)
+
+        included = [
+            section
+            for section in sections
+            if section.get("sectionType") not in _DESC_SKIP_TYPES
+            and not str(section.get("sectionType") or "").startswith("technologies")
+        ]
+        order = {t: i for i, t in enumerate(_DESC_PAGE_ORDER)}
+        # stable sort: repeated additional-modules and unknown types keep
+        # array order; known types follow the page layout
+        included.sort(key=lambda s: order.get(s.get("sectionType"), len(order)))
+        blocks = [block(section) for section in included]
+        return "\n\n".join(text for text in blocks if text)
+
+    @staticmethod
+    def _flat_description(detail: dict) -> str:
+        """Greedy plain-text description from the detail's textSections:
+        each section's elements joined with newlines (plainText is
+        comma-mush, elements are the clean source). Known section types
+        are ordered explicitly; every other non-skipped type is appended
+        in response order — sections of a repeated type (e.g.
+        additional-module) are all kept, since the array is iterated
+        rather than dict-keyed."""
+        known = {t: i for i, t in enumerate(_DESC_SECTION_ORDER)}
+        sections = [
+            section
+            for section in detail.get("textSections") or []
+            if section.get("type") not in _DESC_SKIP_TYPES
+            and not str(section.get("type") or "").startswith("technologies")
+        ]
+        # stable sort: unknown types keep response order after the knowns
+        sections.sort(key=lambda s: known.get(s.get("type"), len(known)))
+        parts = []
+        for section in sections:
+            elements = section.get("elements") or []
+            text = "\n".join(element for element in elements if element)
+            if text:
+                parts.append(text)
+        return "\n\n".join(parts)

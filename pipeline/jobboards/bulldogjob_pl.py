@@ -22,6 +22,10 @@ fetches are needed. See docs/hosts/bulldogjob.pl.md for verified recon:
   all absent from the schema), so `renewed_at` is always None.
 * `roles` are role-category labels, not technologies — excluded from
   the stack; `mainTechnology` is appended when non-null and new.
+* the description mirrors the offer page's accordion sections —
+  `details`, then `offer` + `benefits`, then `requirements` — under
+  the site's localized fixed headings (see `_DESC_HEADINGS`); `offer`
+  is nullable per node.
 * pl/en duplicate listings of the same physical job (different ids,
   staggered `publishedAt`) are ACCEPTED as distinct offers by decision:
   dedup is by `job_id` within a single query only.
@@ -58,6 +62,10 @@ _SEARCH_JOBS_QUERY = """query($l: LocaleEnum!) {{
       mainTechnology
       roles
       state
+      details
+      offer
+      requirements
+      benefits {{ name }}
       company {{ name }}
     }}
   }}
@@ -154,4 +162,51 @@ class BulldogJob(JobBoard):
             ),
             renewed_at=None,  # no renewal field exists on the Job type
             technology_stack=stack,
+            description=self._description(node),
         )
+
+    # Offer-page accordion section headings, localized per node locale —
+    # fixed site chrome, live-verified 2026-12-06 (EN offer 270379, PL
+    # offer 270380). Panels with no content are not rendered by the site.
+    _DESC_HEADINGS = {
+        "en": ("What you will do", "What we offer", "What we expect"),
+        "pl": ("Co będziesz robić", "Co oferujemy", "Czego oczekujemy"),
+    }
+
+    def _description(self, node: dict) -> str:
+        """Description mirroring the offer page's accordion sections:
+        `details` under the what-you-will-do heading, the `offer` HTML
+        field (nullable — the earlier recon saw it null; populated on
+        e.g. 271572/270379) plus the `benefits` tag list under
+        what-we-offer, and `requirements` under what-we-expect. Empty
+        sections are skipped, like the site skips empty panels.
+        recruitmentProcess/responsibilities (never populated) and
+        consents (legal text) stay excluded."""
+        headings = self._DESC_HEADINGS.get(
+            node.get("locale"), self._DESC_HEADINGS["en"]
+        )
+        parts = []
+        details = node.get("details") or ""
+        if details:
+            parts.append(f"<h2>{headings[0]}</h2>\n{details}")
+        offer = node.get("offer") or ""
+        benefits = [
+            benefit.get("name")
+            for benefit in (node.get("benefits") or [])
+            if benefit.get("name")
+        ]
+        if offer or benefits:
+            block = f"<h2>{headings[1]}</h2>"
+            if offer:
+                block += f"\n{offer}"
+            if benefits:
+                block += (
+                    "\n<ul>"
+                    + "".join(f"<li>{benefit}</li>" for benefit in benefits)
+                    + "</ul>"
+                )
+            parts.append(block)
+        requirements = node.get("requirements") or ""
+        if requirements:
+            parts.append(f"<h2>{headings[2]}</h2>\n{requirements}")
+        return "\n".join(parts)

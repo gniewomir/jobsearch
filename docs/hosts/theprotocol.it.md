@@ -117,11 +117,63 @@ Live-verified 2026-12-04 by comparing listing elements with their `GET /offers/{
 `GET https://apus-api.theprotocol.it/offers/{id}` (no cookies needed — verified 200 with plain curl) returns rich JSON (~15–35 KB), including:
 
 - `attributes.title.value` — position name; `attributes.employer.name` — company; `offerUrl` — canonical URL.
-- **`textSections`** — array of `{type, plainText, elements}`: the **full description as plain text**, split into semantic sections: `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `about-project`, `technologies-expected`, `technologies-os`, `about-us-description`, `development-practices`, `recruitment-stages`, etc. `plainText` is a ready-to-use plain-text version of the section (title + items joined); `elements` holds the individual bullet items.
+- **`textSections`** — array of `{type, plainText, elements}`: the **full description as plain text**, split into semantic sections: `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `about-project`, `technologies-expected`, `technologies-os`, `about-us-description`, `development-practices`, `recruitment-stages`, etc. `plainText` is title + items joined with `", "` — **no newlines/bullets**, so it is comma-mushed for real prose (see the `description` section below); `elements` holds the individual bullet/paragraph items (the clean source).
 - `technologies` — `{expected: [{name}], optional: [{name}], os: [{name}]}` — clean lists for keyword categorization.
 - `jsonSections` — stringified nested JSON with the same content in a structured model (dictionary-driven), plus `attributes.employment` (position levels, contract types, `salaryDetails`), `attributes.workplaces`, `publicationDetails`, `logo.uri`.
 
-So no HTML parsing is needed at all — concatenate `textSections[].plainText` for the full offer text.
+So no HTML parsing is needed at all — but do NOT concatenate `textSections[].plainText` verbatim (comma-mush, see below); build the description from `textSections[].elements` per the "Job offer description (description)" section.
+
+## Job offer description (`description`)
+
+Live-verified 2026-12-05 by fetching 1 listing page (50 offers) + 3 offer details from `apus-api.theprotocol.it` with plain curl. Bottom line: **the full description costs 1 extra HTTP request per offer (`GET /offers/{id}`)** — the listing's `aboutProject` is NOT a teaser but a complete copy of one section only.
+
+### Section inventory — `textSections[].type` values actually observed
+
+`about-project`, `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `about-us` OR `about-us-description`, `technologies-expected`, `technologies-optional`, `technologies-os`, `recruitment-stages`, `about-us-gallery` (prior recon also saw `development-practices`). 7–10 sections per offer in the samples; sections are simply absent when the employer didn't fill them — an offer without a project description has no `about-project` section at all (13/50 offers on page 1). **Array order is not stable across offers** (sometimes `technologies-*` first, sometimes `responsibilities`) — order explicitly by `type`.
+
+### `plainText` format — correction (2026-12-05)
+
+`plainText` is exactly `sectionTitle + ", " + join(elements, ", ")` (verified across 26 sections; with empty `elements` it degenerates to `sectionTitle + ", "`, e.g. `about-us-gallery` → `"This is how we work, "` with `elements: []`). Consequences:
+
+- **No newlines, no bullet markers**; bullets/paragraphs routinely contain commas, so concatenating `plainText` values produces an unreadable comma-merged blob (`"...Service Desk;, zarządzanie komputerami, serwerami i urządzeniami mobilnymi;,"`). The 2026-12-04 claim "concatenate plainText for the full offer text" is corrected accordingly.
+- `elements` is the clean per-item list: one string per bullet/paragraph (`multi-paragraph` sections like `about-us` can contain `""` empty-string paragraph separators — strip them or map to blank lines). Every observed element was a plain string.
+- Localized section titles ("O projekcie" / "About the project") live in `jsonSections` — but `jsonSections` is a **stringified JSON split into single characters**: `''.join(jsonSections)` then `json.loads` → array of `{sectionType, title, subSections[], model{modelType, bullets/paragraphs}}`. `textSections` is its flattened equivalent, so there is no reason to touch it for the description.
+
+### Listing `aboutProject` — complete `about-project` copy, free of charge
+
+`offers[].aboutProject` is an **array of paragraph strings, byte-identical to the detail's `about-project.elements`** (verified on both sampled offers that have one, incl. an 11-paragraph one). Not truncated — but it is only that single section, not a description substitute. `aboutProject: []` ⇔ no `about-project` section in the detail (matches the `onlyWithProjectDescription` filter flag). Language is per offer (`pl`/`en` — detail `language` field; the sampled PL offer had PL text, EN offers EN text).
+
+### Recommended composition for `JobOffer.description`
+
+From the detail response, join with real newlines (skip absent sections; order explicitly by `type`):
+
+1. `about-project`
+2. `responsibilities`
+3. `requirements-expected`
+4. `requirements-optional`
+5. `offered`
+6. `benefits`
+7. `about-us` / `about-us-description`
+8. `development-practices` (if present)
+
+**Skip** `technologies-expected`/`technologies-optional`/`technologies-os` (duplicated by `technology_stack`, see "Technology stack"), `recruitment-stages` (hiring process, not the job), `about-us-gallery` (boilerplate gallery caption, always `elements: []`). Per section: `"\n".join(e for e in elements if e)`; separate sections with a blank line; optionally prefix each with its localized title. Edge cases: `""` separators inside `elements` (strip); `textSections`/`plainText` were never empty in 26 sampled sections, but treat both as possibly-empty defensively.
+
+### Minimal recipe
+
+```bash
+curl -sS 'https://apus-api.theprotocol.it/offers/01000000-add4-584c-ecca-08df52d3f69b' \
+  -H 'User-Agent: Mozilla/5.0 ...' \
+| python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+order = ["about-project", "responsibilities", "requirements-expected", "requirements-optional",
+         "offered", "benefits", "about-us", "about-us-description", "development-practices"]
+secs = {s["type"]: s for s in d["textSections"]}
+print("\n\n".join("\n".join(e for e in secs[t]["elements"] if e)
+                 for t in order if t in secs))'
+```
+
+**DTO mapping (implemented 2026-12-06, revised same day)**: `JobOffer.description` is rebuilt from `jsonSections` — the same render model the offer page uses — so each section is headed by its per-offer title (titles localized by the offer's language and employer-customized, e.g. "Takie dajemy możliwości rozwoju" for training-space, the company name for about-us; sections are identified by `sectionType`, **never by matching title text**), with subsections inline. **The jsonSections ARRAY order does not match the rendered page** — the site applies a fixed layout order (live-verified 2026-12-06 across four offer pages, PL and EN): `requirements` (the "Wymagania" block — technologies + narrative render together there) → `responsibilities` → `about-project` → `work-organization` → `development-practices` → `additional-module` (repeatable, custom titles like "Our values") → `offered` → `training-space` → `benefits` → recruitment-stages → about-us; the composition sorts by that order, appending rare/unknown types at the end. Skipped: the whole `technologies` parent (= technology_stack), `recruitment-stages`, and `about-us-gallery` subsections. Model types render via the shared `render_section_model` helper (pipeline/jobboards/base.py; same shape as it.pracuj.pl's `offer.sections[]` — multi-paragraph, bullets, open-dictionary, percentages). `jsonSections` is stringified JSON split into single characters — `"".join` then `json.loads`; on absence/parse failure the flat textSections composition (`elements` joined per section, `_DESC_SECTION_ORDER`) is the fallback. Cost: 1 extra HTTP request per offer (`GET /offers/{id}`). Pace detail fetches ≥2 s apart (Cloudflare 1010 risk — see "Anti-bot / effort notes").
 
 ## Assessing publication date
 

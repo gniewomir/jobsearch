@@ -92,7 +92,7 @@ All three come straight from each job object in the listing flight payload:
 
 **No extra request needed for keyword/categorization purposes** — the listing payload already contains, per job:
 
-- `description.summary`, `description.requirements`, `description.responsibilities`, `description.benefits`, `description.about`, `description.description.other` — markdown-formatted text (uses `**bold**`, `- bullets`).
+- `description.summary`, `description.requirements`, `description.responsibilities`, `description.benefits`, `description.about`, `description.other` — markdown-formatted text (uses `**bold**`, `- bullets`).
 - `keywords[]` — pre-extracted tech keywords (ideal for whitelisting/categorization).
 - `cities[]`, `seniority`, `workModes`, `contractTypes`, `salary[]`, `requiredLanguages[]`, `categories[]`, `roles[]`.
 
@@ -117,6 +117,78 @@ curl -sS 'https://czyjesteldorado.pl/redirect/1ChgKWsYDnCqFtH7ZJKQHj' \
 ```
 
 ⚠️ **Do not resolve redirects for every job in a scrape.** The response carries affiliate billing data (`value: 180, currency: "PLN"` — CPC), the client code explicitly handles `HTTP 429` with a ~60 s `retryAfterSeconds` countdown ("Przekroczono limit żądań"), and bulk resolution would register fake paid clicks with their upstream boards. The on-site `/praca/<id>-<slug>` URL should be used as the canonical offer URL instead.
+
+## Job offer description (`description`)
+
+**Primary source: the `description` sub-object of each job in the LISTING flight payload — 0 extra HTTP requests per offer** (re-verified live 2026-12-05 on 50 jobs = pages 1–2 of `?postedWithin=7d&sort=newest`, 25 jobs each, `nextPage` present on both). Keys: `about`, `summary`, `requirements`, `responsibilities`, `benefits`, `other`. The `/praca/<id>-<slug>` offer-page payload is **byte-identical** for all six fields (verified on offer 495540, 2026-12-05) — a per-offer fetch adds nothing.
+
+**Population across the 50-job sample (2026-12-05):**
+
+| field | populated | absent representation |
+|---|---|---|
+| `summary` | 50/50 | never absent |
+| `requirements` | 50/50 | never absent |
+| `responsibilities` | 50/50 | never absent |
+| `benefits` | 43/50 | inconsistent: 5× `null`, 2× `""` |
+| `other` | 24/50 | always `""` when absent |
+| `about` | 0/50 | always `null` — effectively unpopulated; handle defensively but expect `null` |
+
+Treat `null`, `""` and whitespace-only identically (a simple `if v and v.strip()`).
+
+**`summary` is aggregator-generated, not employer-written text** (2026-12-05 evidence): 34/50 summaries share verbatim 4-grams with the offer's own `requirements`/`responsibilities` text (it paraphrases the body); lengths tightly clustered at 169–414 chars; zero bullets in 50/50; language always matches the body (50/50); uniform third-person style across all `source` values (`theprotocol.it`, `SOLID.Jobs`, …); and per 2026-12-04 it is empty during enrichment lag together with the other sections — i.e. it is produced by the same enrichment pipeline. Use it as a lead paragraph; do not treat it as a quoted employer section.
+
+**Markdown is preserved**: `**bold**` marks technologies (observed in every populated section; `requirements` ~27 `**`-marks/job median), bullets are `- ` lines, newlines are literal `\n` inside the JSON strings. No `#`-style headings occur inside any section (0/50) — so adding DTO-level `##` section headings does not clash with in-text markup. Sections sometimes carry their own bold pseudo-heading in the first line (e.g. `**Wymagania:**`, `**Technical Expertise:**`) — harmless duplication if you add headings.
+
+⚠️ **RSC chunked-string references (`T` rows) — the parser MUST resolve these** (verified 2026-12-05; not observed during the 2026-12-04 recon): section values over roughly ~1 KB may be emitted as a **reference**: the job JSON contains `"responsibilities":"$3e"` and the full text lives in later flight rows `3e:T51e,<1310 raw bytes>` (`T<hex bytecount>`; rows are **byte-length delimited with no newline separator**, and lengths are **UTF-8 byte counts** — slicing by Python code points corrupts the row boundaries). Observed on 8/25 jobs on page 1 (2026-12-05); a naive brace-matched parse silently yields 3-char `"$3e"` placeholders instead of the text. Resolution recipe (extends the flight-payload sketch below):
+
+```python
+def flight_texts(buf):   # buf = concatenated self.__next_f payload (str) — work on UTF-8 bytes
+    buf = buf.encode('utf-8'); texts = {}; i = 0
+    while i < len(buf):
+        m = re.match(rb'([0-9a-f]+):T([0-9a-f]+),', buf[i:i+30])
+        if m:
+            ln = int(m.group(2), 16); s = m.end(); rid = m.group(1).decode()
+            texts[rid] = texts.get(rid, '') + buf[i+s:i+s+ln].decode('utf-8')
+            i += s + ln; continue
+        nl = buf.find(b'\n', i); i = nl + 1 if nl != -1 else len(buf)
+    return texts
+
+def hydrate(o, texts):   # replace "$<hex>" string refs with resolved T-row text
+    if isinstance(o, dict): return {k: hydrate(v, texts) for k, v in o.items()}
+    if isinstance(o, list): return [hydrate(v, texts) for v in o]
+    if isinstance(o, str) and re.fullmatch(r'\$[0-9a-f]{1,6}', o) and o[1:] in texts:
+        return texts[o[1:]]
+    return o
+
+jobs = [hydrate(j, flight_texts(data)) for j in jobs]
+```
+
+**Enrichment-lag caveat (re-checked 2026-12-05):** 0/50 sampled jobs had an all-empty `description.*` — no contradiction of the 2026-12-04 finding (all sampled offers were ≥ ~1 day old; no sub-day-fresh offers were present in the listing at probe time). Keep the empty-description fallback (`keywords`, or the offer page) for ultra-fresh offers.
+
+**Recommended composition into ONE `description` DTO value** (implemented 2026-12-06, revised same day): mirror the offer page's **section cards** — the page renders fixed Polish card headings in this order, live-verified 2026-12-06 (Huzzle 490363: `Podsumowanie oferty` → `Wymagania` → `Obowiązki` → `Benefity`; Astek 495327 additionally shows the `other` card as `Inne informacje`):
+
+```python
+CARDS = (   # (description field, card heading) — page render order
+    ('summary', 'Podsumowanie oferty'),
+    ('about', 'O firmie'),          # no card label exists on the page; never populated in samples — defensive
+    ('requirements', 'Wymagania'),
+    ('responsibilities', 'Obowiązki'),
+    ('benefits', 'Benefity'),
+    ('other', 'Inne informacje'),
+)
+def compose_description(d):   # d = job['description']; keep markdown; skip absent sections
+    out = []
+    for field, heading in CARDS:
+        v = d.get(field)
+        if v and v.strip(): out.append(f'## {heading}\n{v.strip()}')
+    return '\n\n'.join(out) or ''   # '' only for enrichment-lag offers (all sections empty)
+```
+
+- Do **not** strip the markdown (`**`, `- `) — it is consistent, lightweight and consumer-friendly; the site itself strips it only for its schema.org JSON-LD output.
+- The card order differs from the site's own JSON-LD `JobPosting.description` composition (JSON-LD: summary → responsibilities → requirements → benefits → other, no headings) — the DTO follows the **visible cards**, which is what the user reads.
+- **Campaign offers** (`campaignId` set, e.g. 495406 from source `theprotocol.it`) do NOT server-render the description cards — their content arrives client-side after hydration; plain curl sees only the embedded job JSON (which does carry all `description.*` fields, so the DTO composition is unaffected).
+
+**DTO mapping**: `description = compose_description(job["description"])` — 0 extra HTTP requests (listing-sufficient); fall back to the `/praca/<id>-<slug>` payload (same parser) only for enrichment-lag offers with all-empty sections.
 
 ## Assessing publication date
 
@@ -190,6 +262,7 @@ curl -sS -o search_p1.html \
 2. **Parse the RSC flight payload** (no HTML parsing needed):
    - Extract all `<script>self.__next_f.push([…])</script>` chunks (regex `self\.__next_f\.push\((\[.*?\])\)</script>`, dotall), `json.loads` each, concatenate the second element of each array.
    - In the concatenated string find `"jobs":[` and brace-match each job object (`{"id":…`) to decode individual JSON objects.
+   - ⚠️ Then hydrate `"$<hex>"` string refs (long `description.*` values are delivered as chunked `T` rows) using `flight_texts()` + `hydrate()` from the [Job offer description](#job-offer-description-description) section — without this, ~⅓ of descriptions silently become 3-char `"$3e"` placeholders (verified 2026-12-05).
    - Per job: `title` → position, `company.name` → company, `https://czyjesteldorado.pl/praca/<id>-<slug>` → canonical offer URL, `description.*` + `keywords` → full content for categorization, `postedAt` → unix timestamp.
    - Find `"nextPage":` in the same payload: integer → continue with `page=N+1`; `null` or 0 jobs → stop.
 
@@ -208,6 +281,7 @@ curl -sS -o search_p1.html \
            depth += (data[j] == '{') - (data[j] == '}')
            if depth == 0: break
        jobs.append(json.loads(data[i:j+1]))
+   jobs = [hydrate(j, flight_texts(data)) for j in jobs]   # T-row ref resolution, see description section
    next_page = re.search(r'"nextPage":(\d+|null)', data).group(1)
    ```
 

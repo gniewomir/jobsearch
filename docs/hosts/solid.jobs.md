@@ -1,6 +1,6 @@
 # solid.jobs — scraping reconnaissance
 
-Investigation date: **2026-12-04** (all evidence below from live curl probing on 2026-12-04, ~14:03–14:06 and ~18:30–18:45 UTC+1; the renewal/technology sections are from the evening probe of the then-current 1,319 IT offers).
+Investigation date: **2026-12-04** (all evidence below from live curl probing on 2026-12-04, ~14:03–14:06 and ~18:30–18:45 UTC+1; the renewal/technology sections are from the evening probe of the then-current 1,319 IT offers). The *Job offer description* section is from a follow-up probe on **2026-12-05** (~23:20 UTC+1, then-current 1,290 IT offers; 1 listing + 5 detail fetches, plain curl).
 
 ## How listings/jobs are rendered
 
@@ -104,6 +104,59 @@ curl -H "Accept: application/vnd.solidjobs.jobofferdetails+json, application/jso
 - **Fallback: the offer page itself is fully SSR'd.** `GET https://solid.jobs/offer/40533/itfs-analityk-systemowy` → 200, ~182 KB HTML that contains the rendered description text (verified: the string "Prowadzenie analiz systemowych…" appears in the raw HTML), the `<title>Analityk Systemowy @ITFS – SOLID.Jobs</title>`, a JSON-LD block, and the same details embedded in the `ng-state` TransferState script. Plain HTML parsing also works if you don't want the vendor Accept header.
 - There is also an unfiltered **RSS feed** `https://solid.jobs/rss/job-offers` (200, `application/rss+xml`, ~1.7 MB, all divisions, no filters, limited fields: title/link/categories/salary in description) and a canonical-landing index `https://solid.jobs/api/praca/canonical-map/it` (338 SEO landing pages) — useful extras, not needed for the core scrape.
 
+## Job offer description (`description`)
+
+**Re-verified 2026-12-05 by live probing (1 listing + 5 detail fetches).** The **listing has no description-ish field at all** — the 29-key list-item schema (full key set in the *Renewal date* section below) carries only `jobTitle` as free text; even a truncated SEO snippet is absent. The full offer text is only obtainable from the **details API** (`/api/offers/{id}/{jobOfferUrl}` with the `jobofferdetails` vendor `Accept` header, flags-not-status semantics — see *Extracting job offer content*), i.e. **cost = 1 extra HTTP request per offer**; no bulk/batch endpoint for details exists (the listing is the only bulk vector).
+
+**The two content fields** (both in `jobOfferDetails`):
+
+- `jobDescription` — **"what you'll do"**: the responsibilities/tasks block (samples open with duty lists: `<ul><li>Przeprowadzanie testów manualnych…</li>…`, `<ul><li>Prowadzenie projektów wdrożenia…</li>…`).
+- `candidateProfile` — **"who we want"**: the requirements block (observed internal headings: `Wymagania kluczowe:`, `Mile widziane:`, `Requirements:`, `Who we are looking for:`).
+
+Both are **HTML fragments, never full documents** (no `<html>`/`<body>`/`<!DOCTYPE>`; observed tags: `ul`, `li`, `p`, `h2`, sometimes rich-text-editor inline `style` attributes). Language follows `jobOfferDetails.language` (`pl` or `en`; `pl` dominates — 1 of 5 sampled offers, id 38362 "Business Analysis Trainee" @ Andersen Lab, was `en` with English text in both fields).
+
+**Recommended composition — reuse the site's own.** `jobOfferDetails.jsonLd` (a JSON string, schema.org `JobPosting`; see *Extracting job offer content*) carries a `description` key which, **verified 5/5 sampled offers (ids 37751, 37781, 37752, 38362, 40142), is byte-identical to**:
+
+```
+jobDescription + '<br/><br/><strong>Kogo poszukujemy?</strong><br/>' + candidateProfile
+```
+
+so the recommended DTO mapping is:
+
+```
+JobOffer.description = jobOfferDetails.jobDescription
+                     + '<br/><br/><strong>Kogo poszukujemy?</strong><br/>'
+                     + jobOfferDetails.candidateProfile
+```
+
+(duties first, requirements second — matches the site's own JSON-LD/SEO composition). Caveats:
+
+- The joiner heading **`Kogo poszukujemy?` is Polish even on `language: en` offers** (verified on id 38362) — the site hardcodes it. Strip or replace it downstream if a language-neutral description matters; concatenating the two fragments with a plain `<br/><br/>` is equally valid.
+- Shortcut: `json.loads(jobOfferDetails.jsonLd)["description"]` yields the exact same composite string in one step (`jsonLd` was present 5/5) — but composing from `jobDescription`/`candidateProfile` directly avoids a JSON-parse dependency.
+- The value is HTML — keep as-is or strip tags downstream; fragments are well-formed.
+
+**What does NOT belong in `description`** (same details response, keep as structured extras or ignore):
+
+- `companyAbout` — HTML fragment, but *about the employer* (marketing copy, 235–1,782 chars in samples), not the offer; exclude (or a separate future field).
+- `benefits` — 16 structured booleans (`medicalCare`, `sportSubscription`, `trainingBudget`, …), already structured.
+- `seo` — `{title, description, imageUrl}`; `seo.description` is a **truncated (~160-char) plain-text snippet** derived from the same content, not a source.
+- `tags` — `[]` on all samples; useless.
+- `workHours` / `officeHours` — short structured strings (e.g. `Elastyczne godziny pracy` / `7-20`).
+
+**Edge cases (5/5 offers, 2026-12-05):** `jobDescription` and `candidateProfile` were present **and non-empty on every sampled offer** (lengths: `jobDescription` 430–3,267 chars, `candidateProfile` 443–1,868), including an internship offer (`Staż`, id 38362) and a zero-required-skills offer (id 40142: 1,370/1,482 chars — the no-skills listing cases from the *Technology stack* section do **not** imply thin descriptions). No `null`/missing occurrence was seen, but both are employer free text — treat empty-string/missing defensively (concatenate whichever is non-empty; `description` = `None` only if both are). The fields are absent wholesale only when `isFound: false` / `isExpired: true` (HTTP 200 — check flags per *Extracting job offer content*), where `jobOfferDetails` may be null/empty.
+
+**Detail schema variance (corrects the 44-key note in the *Renewal date* section below):** today's 5 offers carry **42–45 keys each** (one has an extra `companyUrl` — a provider key like `"itfs"` alongside `companyWebsiteUrl`); union 46, always-present core 42; per-offer optional keys: `companyUrl`, `externalPortalApplyLink`, `secondarySalaryRange`, `normalizedSecondarySalaryRange`.
+
+**Minimal recipe:**
+
+```bash
+curl -H "Accept: application/vnd.solidjobs.jobofferdetails+json, application/json, text/plain, */*" \
+     "https://solid.jobs/api/offers/37751/redge-technologies-mlodszy-tester-mlodsza-testerka-aplikacji" \
+| jq -r '.jobOfferDetails | .jobDescription + "<br/><br/><strong>Kogo poszukujemy?</strong><br/>" + .candidateProfile'
+```
+
+**Total cost:** listing (1 request per division) + **1 request per offer** whose description you want; plain curl, no anti-bot (see *Anti-bot / effort notes*).
+
 ## Assessing publication date
 
 **A per-offer absolute publication timestamp is available in both the listing and the offer-detail responses — no fallbacks needed.**
@@ -121,7 +174,7 @@ curl -H "Accept: application/vnd.solidjobs.jobofferdetails+json, application/jso
 **No renewal/refresh/last-modification timestamp is exposed anywhere.** Verified:
 
 - **Listing key set** (union across all 1,319 IT items, 2026-12-04): exactly 29 keys — `id, jobOfferKey, division, mainCategory, subCategory, jobTitle, experienceLevel, minimalExperienceInField, salaryRange, normalizedSalaryRange, isSalaryNormalized, secondarySalaryRange, normalizedSecondarySalaryRange, workload, remotePossible, requiredSkills, requiredLanguages, validFrom, validTo, billingProfileKey, companyName, companyAddress, companyCity, companyLogoUrl, jobOfferUrl, jobOfferShortUrl, officeLatitude, officeLongitude, isPremium`. No `renewed`/`renewedAt`/`refreshedAt`/`lastModified`/`modifiedAt`/`renewalDate`/`dateUpdated`/`createdAt`/`publishedAt`. Only `validFrom`/`validTo` are temporal.
-- **Detail key set** (5 offers fetched): 44 keys each (45 on one offer with the optional `externalPortalApplyLink`), likewise no renewal candidate; the only extra timestamps are still just `validFrom`/`validTo` (`numberOfDataProcessingDays`/`numberOfFutureRecruitmentDataProcessingDays` are durations, not dates).
+- **Detail key set** (5 offers fetched 2026-12-04: 44 keys each, 45 on one with the optional `externalPortalApplyLink`; **corrected 2026-12-05**: the count actually varies **42–46 keys per offer** — union 46, always-present core 42, optional `companyUrl`/`externalPortalApplyLink`/`secondarySalaryRange`/`normalizedSecondarySalaryRange`; see *Job offer description* section), likewise no renewal candidate; the only extra timestamps are still just `validFrom`/`validTo` (`numberOfDataProcessingDays`/`numberOfFutureRecruitmentDataProcessingDays` are durations, not dates).
 - **All prior verification vectors carry `validFrom`, not a renewal time:** RSS `pubDate` = `validFrom` byte-for-byte even for renewed offers (34943: `Thu, 02 Jul 2026 13:42:32 +0200` despite being extended on 2026-12-04); sitemap `sitemap-offers.xml` per-URL `lastmod` = date of `validFrom` (34939: `2026-07-02`); JSON-LD `dateModified` = `validFrom` (never updated by renewal).
 
 **However, a renewal/extension mechanic DOES exist** — and it rewrites `validTo`, not `validFrom`:
@@ -164,6 +217,7 @@ curl -H "Accept: application/vnd.solidjobs.jobofferdetails+json, application/jso
 - Canonical URL: `https://solid.jobs/offer/{id}/{jobOfferUrl}`.
 - Incremental runs: remember max `id` and/or `validFrom`; diff the arrays. Also persist `validTo` per `id` — an increase between runs flags a renewal/extension (the only renewal signal this host exposes).
 - `technology_stack` = all `requiredSkills[].name` (every `skillType`, `nice-to-have` included) — listing-sufficient, no detail fetches needed.
+- `description` = `jobDescription` + `'<br/><br/><strong>Kogo poszukujemy?</strong><br/>'` + `candidateProfile` from a per-offer detail fetch (+1 HTTP request per offer; see *Job offer description* section).
 - `renewed_at` = None (no field; see *Renewal date* section).
 - The listing array is ordered by last-activity (≈ `validTo` desc), not by first publication — **re-sort client-side on `validFrom`** before yielding newest-first.
 - Loop divisions for full site coverage: `it, engineering, marketing, sales, hr, logistics, finances, other`.

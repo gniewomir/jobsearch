@@ -51,6 +51,9 @@ class DeduplicatedJobOffer:
     renewed_at: datetime | None = None
     # technology stack, if it can be established - both required and optional technologies
     technology_stack: list[str] = field(default_factory=list)
+    # job description, if it can be established - raw HTML for some hosts,
+    # empty when not extracted (first occurrence's description)
+    description: str = ""
     score: int = 0
 
     @classmethod
@@ -65,5 +68,6 @@ class DeduplicatedJobOffer:
             published_at=offer.published_at,
             renewed_at=offer.renewed_at,
             technology_stack=list(offer.technology_stack),
+            description=offer.description,
             score=offer.score,
         )

@@ -77,6 +77,43 @@ From SSR HTML instead: each card is an `<a href="/pl/job/<slug>">` with the posi
 
 The plain offer HTML page is also fully SSR'd (200, ~607 KB, contains the description text — e.g. "Why Join OneRail Poland" appears 6×) with a canonical link, so HTML scraping of offers is viable as a fallback.
 
+## Job offer description (`description`)
+
+Investigated live 2026-12-05 (33 detail responses sampled: 3 via `city=krakow seniority=mid,senior`, 30 via `city=warszawa`; plain `curl`, no anti-bot friction — see "Anti-bot / effort notes").
+
+**Not available at listing level.** Full key enumeration of a `POST /api/search/posting` item (same shape as `GET /api/posting` items): `category, flavors, fullyRemote, help4Ua, highlighted, id, location, logo, name, onlineInterviewAvailable, posted, reference, regions, renewed, salary, searchBoost, seniority, technology, tiles, title, topInSearch, url` — **no description-ish key whatsoever**. A per-offer detail fetch (`GET /api/posting/{url}` — the `url`-slug caveat from "Extracting job offer content" applies) is **unavoidable**: one extra HTTP request per offer, ~10–17 KB JSON each. This is the *same single fetch* as the technology-stack recipe ("Assessing technology stack"), so `technology_stack` and `description` share one request.
+
+**All description-ish fields in the detail response, classified** (33/33 responses had a `details` and a `requirements` object):
+
+- **Prose HTML → belong in a `description` DTO value** (exactly two fields):
+    - `details.description` — the employer's **main description**, rendered on the offer page as the "Opis oferty" section. Canonical proof: the SSR page's JSON-LD `JobPosting.description` (`@graph` node) is **byte-identical** to `details.description` (verified on `scrum-master-safe-verita-hr-krakow`, 197 chars both).
+    - `requirements.description` — the "Opis wymagań" section: narrative requirements complementing `musts[]`/`nices[]` (the tag lists render separately as "Obowiązkowe"/"Miłe gdyby mają"… i.e. structured skill chips, not prose).
+- **Testimonial chrome → exclude**: `details.position`, `details.quote`, `details.quoteAuthor` — a hiring-manager quote block, populated only rarely (2/33, 3/33 respectively), all usually `""`.
+- **Structured extras → exclude** (keep as typed data if ever needed): `requirements.musts[]`/`nices[]`, `specs.dailyTasks[]` (plain-string array, "Zakres obowiązków" — 0/33 empty but still structured), `benefits.benefits[]` (11/33 empty) / `benefits.officePerks[]`, `essentials.contract` / `essentials.originalSalary`, `methodology[]` (`{name, values[]}`), `recruitment.*`, `recruitmentProcess.stages[]`.
+
+**Recommended composition** — join the two prose fields with a horizontal-rule separator, skipping empties:
+
+```
+description = "<hr>".join(x for x in (details.description, requirements.description) if x)
+```
+
+This mirrors the on-page section order ("Opis oferty" → "Opis wymagań") and keeps the value valid HTML. Both inputs are prose HTML fragments — **loose markup**: nested `<span>`s (often `<span><b>…</b></span>` wrappers), `<ul>`/`<li>`, `<h3>` inside `<ul>` observed, plus literal newlines and emoji (`🔹`) — so strip/sanitize rather than parse strictly if re-rendering. No `lang` attributes.
+
+**Size & reliability** (33 details, 2026-12-05): `details.description` 197–3,979 chars (median ~1,030), `requirements.description` 294–2,244 (median ~1,060); combined 491–5,964 chars (median ~2,130). **Both fields were present and non-empty in 33/33 offers** — far more reliable than the structured siblings (3/33 had `musts: []`, 19/33 `nices: []`, 11/33 `benefits.benefits: []`; e.g. `senior-project-manager-healthcare-ework-group-warszawa` has `musts: []`/`nices: []` yet both prose fields fully populated). Code defensively anyway — empties were never observed but are schema-wise possible.
+
+**Language: per-offer, mixed board.** 19/33 sampled descriptions contained Polish diacritics, 14/33 were English. Do NOT infer language from `recruitment.languages[]`/`requirements.languages[]` (e.g. `junior-net`-style PL offers can list only `en`); detect from the text itself or leave untagged.
+
+**Recipe** (shared with the tech-stack fetch — one request fills both DTO fields):
+
+```bash
+curl -sS "https://nofluffjobs.com/api/posting/java-developer-in-test-performance-load-testing-j-labs-software-specialist-krakow" \
+  -H 'Accept: application/json' \
+  -H 'User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+# jq: .details.description + "<hr>" + .requirements.description
+```
+
+**DTO mapping (implemented 2026-12-06, revised same day)**: `JobOffer.description` mirrors the offer page's sections, in the page's own order, each under its site heading (fixed chrome of the /pl/ pages — headings live-verified 2026-12-06 on the Addepto offer, in this order): `<h2>Opis wymagań</h2>` + `requirements.description` → `<h2>Zakres obowiązków</h2>` + `specs.dailyTasks` as `<ul>` → `<h2>Opis oferty</h2>` + `details.description` → `<h2>Metodologia</h2>` + `methodology[]` as `<ul>` of "name: values" → `<h2>Udogodnienia w biurze</h2>` + `benefits.officePerks` as `<ul>` → `<h2>Benefity</h2>` + `benefits.benefits` as `<ul>`. Empty sections are skipped, like the page hides empty panels. Excluded: musts/nices chips ("Obowiązkowe"/"Mile widziane" — covered by `technology_stack`) and the structured panels `essentials` ("Szczegóły oferty"), `specs.workProfile` ("Podział czasu pracy") and `benefits.equipment` ("Sprzęt"). One detail fetch per offer, shared with `technology_stack`. Fallback if the API ever gates: the SSR offer page's JSON-LD `JobPosting.description` carries `details.description` verbatim (main section only).
+
 ## Assessing publication date
 
 Publication dates are available as **absolute epoch-milliseconds timestamps** in both the listing responses and the offer-detail response — no relative-date parsing needed.
@@ -159,7 +196,8 @@ curl -sS -X POST \
 ```bash
 curl -sS https://nofluffjobs.com/api/posting/senior-front-end-developer-react-onerail-poland-krakow-1 \
   -H 'Accept: application/json'
-# → title, company.name, postingUrl, details.description (HTML), requirements.musts/nices, etc.
+# → title, company.name, postingUrl, details.description + requirements.description (→ description DTO value,
+#   see "Job offer description (`description`)"), requirements.musts/nices, etc.
 ```
 
 Minimal headers: any realistic `User-Agent` worked; `Content-Type: application/postingSearch+json` is required only for the POST search; no cookies, no tokens, no auth.

@@ -91,12 +91,12 @@ with JSON body `{"query": "...", "variables": {"l": "pl"}}`. Verified details:
 - **`language` must be passed as a variable** typed `LocaleEnum!` — string literals (`"pl"`) and even enum-looking literals (`PL`) are rejected with `argumentLiteralsIncompatible`. The value `"pl"` inside `variables` works. The `language` argument only affects localized labels, **not** which listings are returned (the node set includes both `pl` and `en` listings regardless).
 - **Filter keys mirror the URL segments** and take arrays: `filters: {city: ["Remote"]}` → totalCount 269 (same as SSR), `filters: {skills: ["JavaScript"]}` → 46, `filters: {experienceLevel: ["senior"]}` → 276, `filters: {city: ["Remote", "Kraków"]}` → 366 (values are real strings; the literal `city:["Remote","Krak\u00f3w"]` JSON-escapes fine). A `company` filter key exists too (totalCount 0 for `"TeamQuest"` — probably wants a slug or `companyIds`; unverified, not needed).
 - **`perPage` is silently capped at 50** (requested 300, got 50). **Pagination end signal: past-end page returns `nodes: []`** (city,Remote page 6 → 19 nodes, page 7 → 0) — same clean-empty-set semantics as the SSR listing.
-- **Node fields verified working at listing level**: `id`, `position`, `publishedAt`, `endsAt` (identical to the offer-page values, same second, on 5/5 sampled offers), `technologyTags` (identical to offer page, 5/5), `mainTechnology`, `roles`, `state`, `locale`, `company { name }` (all returned real values, e.g. `"Luxoft DXC"`).
+- **Node fields verified working at listing level**: `id`, `position`, `publishedAt`, `endsAt` (identical to the offer-page values, same second, on 5/5 sampled offers), `technologyTags` (identical to offer page, 5/5), `mainTechnology`, `roles`, `state`, `locale`, `company { name }` (all returned real values, e.g. `"Luxoft DXC"`), and — added 2026-12-05 — `details`/`requirements` (full description HTML, see "Job offer description (`description`)").
 - **No renewal-ish field exists on the `Job` type** — schema-level error probes on `lastPublishedAt`, `renewedAt`, `updatedAt`, `refreshedAt`, `createdAt`, `postedAt`, `date`, `firstPublishedAt`, `refreshAt`, `renewed`, `modifiedAt` all return `Field 'X' doesn't exist on type 'Job'` (while `state`, `mainTechnology`, `technologyTags`, `roles` return values, so the probes are meaningful).
 - `order: {direction: ASC, field: PUBLISHED}` also works and gives the **oldest offers first** — handy for whole-board date-distribution inspection.
 - ~30 GraphQL POSTs over a few minutes produced no blocks/challenges (same as SSR requests).
 
-This makes the GraphQL endpoint the **recommended listing source**: one request per 50 offers yields id, position, company name, dates and tags — every `JobOffer` field except `renewed_at` (which does not exist for this host, see next sections) — with the SSR listing + per-offer pages remaining a valid fallback (and still required for full description content).
+This makes the GraphQL endpoint the **recommended listing source**: one request per 50 offers yields id, position, company name, dates and tags — with the SSR listing + per-offer pages remaining a valid fallback. **Descriptions, too, are selectable at listing level (verified 2026-12-05, see "Job offer description (`description`)") — so NO per-offer fetch is needed for any known `JobOffer` field except that `renewed_at` does not exist for this host (see next sections).**
 
 
 ## Extracting required data from a listing (position name, company name, offer URL)
@@ -125,6 +125,32 @@ Fetch the offer URL with plain curl (verified HTTP 200, ~109 KB, SSR). Parse the
   - plus `roles`, `benefits` (empty list here), `workFrom`, `workModes`, `recruitmentProcess`
 - Metadata: `publishedAt` (e.g. `2026-12-04T09:05:08+01:00`), `endsAt`, `experienceLevel`, `employmentType`, `technologyTags`, `remote`, `contractB2b`/`contractEmployment`, `denominatedSalaryLong`, `locale`
 - The same description text is also rendered into the visible SSR HTML (verified `"connected-laboratory"` appears in raw HTML), so HTML scraping is a fallback, but the JSON blob is the cheapest structured source.
+- **Note (2026-12-05):** the same `details`/`requirements` HTML is available at LISTING level via the GraphQL `searchJobs` query — see the next section; the offer page is no longer needed for descriptions when GraphQL is the listing source.
+
+## Job offer description (`description`)
+
+**Source: `details` + `requirements` — HTML strings, and the 2026-12-05 headline discovery: both are selectable per listing node on the GraphQL `searchJobs` query, byte-identical to the offer-page values, so descriptions need NO per-offer fetch.** Live-verified 2026-12-05 with plain curl (~15 requests, no blocks):
+
+- **GraphQL schema probes on `searchJobs.nodes`**: adding `details` and `requirements` to the node selection works and returns the full offer-page HTML. Cheap unknown-field probes rejected only `description`, `body`, `summary`, `about` (`Field 'X' doesn't exist on type 'Job'`) — the obvious name doesn't exist, `details`/`requirements` are the real ones. **Exact string equality** with `props.pageProps.data.job` verified on `271193-vision-systems-architect-luxoft-dxc` (`details` 1541 chars, `requirements` 1364 chars, both `==`), and `270546-consultant-sap-hcm…` details == its fresh repost `271136-…` details (another datapoint for the repost-creates-new-id inference).
+- **Other description-ish fields on the `Job` type, all also selectable at listing level**: `responsibilities` (exists in the GraphQL schema but null on 100/100 sampled nodes, and **absent from the SSR offer-page `job` object** — the SSR query just doesn't select it), `recruitmentProcess` (null on 100/100 sampled nodes), `benefits { name }` (list of `Benefit`; empty on 40/50 sampled page-2 nodes, e.g. `["medical", "conferences", "training", "books", "bike"]` when filled). On the offer page additionally: `environment`, `tools`, `howWeCode`, `howWeTest`, `howWeManage` (structured work-condition checklists, all-null on every inspected offer), `offer` (nullable HTML — **null on the 2026-12-04/05 samples, but populated on some offers, see the DTO mapping below**), `consents` (GDPR legal boilerplate), `minExperienceInYears`, `locations`.
+- **Classification for the `description` DTO value**: only `details` (main description prose) + `requirements` (MUST / NICE TO HAVE lists). NOT description: `benefits` (tag list), `workFrom`/`workModes` (structured location/remote metadata, e.g. `["Poland"]` / `["full-remote", "hybrid", "on-site"]`), `roles` (category labels like `"erp"`), `recruitmentProcess`/`responsibilities` (never populated in 100 sampled nodes anyway), `consents` (legal text).
+- **Recommended composition** (both fields are self-contained HTML fragments; join, don't merge):
+  ```python
+  d = node["details"] or ""
+  r = node["requirements"] or ""
+  description = d + ("\n<h2>Requirements</h2>\n" + r if r else "")
+  ```
+  Order `details` first, `requirements` second (mirrors the offer page's DOM order). `requirements` carries its own `<strong>MUST</strong>` / `<strong>NICE TO HAVE</strong>` headings inside the HTML — no client-side labeling needed.
+- **Edge cases (100 listing nodes sampled 2026-12-05)**: `details` non-empty on 100/100 (542–4879 chars); `requirements` is `null` on ~1/3 of offers (18/50 on page 1 — TeamQuest-style listings put everything into `details`, e.g. `requirements: null` with `details` 4709 chars) — **always null-check before joining**. Empty `details` was never observed but treat it symmetrically.
+- **Language**: content language follows the listing's `locale` — `en` listings have English HTML, `pl` listings Polish (TeamQuest pair: en `details` 2090 chars vs pl `details` 2144 chars, translations of each other). The default mixed stream therefore yields a mixed-language `description` set unless you filter by `locale` (see the pl/en dedup section).
+- **Sizes**: typically 1–8 KB of HTML per offer (`details` + `requirements` combined); a 50-node GraphQL response with descriptions included stays in the few-hundred-KB range. Fields are HTML, not plain text — strip tags downstream if plain text is required.
+- **Cost: 0 extra HTTP requests** — add `details requirements` to the `searchJobs` node selection in the recommended recipe below. Only the SSR-listing fallback path still needs 1 offer-page fetch per offer (`props.pageProps.data.job.details`/`requirements`, see "Extracting job offer content").
+- **DTO mapping (implemented 2026-12-06, revised same day)**: `JobOffer.description` mirrors the offer page's accordion sections with the site's own localized, fixed section headings — verified live on EN offer `270379` (panels "What you will do" / "What we offer" / "What we expect") and PL offer `270380` ("Co będziesz robić" / "Co oferujemy" / "Czego oczekujemy"):
+  - `<h2>What you will do</h2>` + `details`
+  - `<h2>What we offer</h2>` + **`offer`** + `benefits { name }` as a `<ul>` (when either is non-empty)
+  - `<h2>What we expect</h2>` + `requirements`
+
+  **`offer` (2026-12-06 discovery, corrects the earlier "(null)" note)**: a third HTML field, selectable at listing level just like `details`/`requirements` — nullable per offer (null on TeamQuest/Luxoft-style nodes, 750 chars on `271572-…-evoplay-games`, the "What We Offer" section on `270379-vecten`). It feeds the page's "What we offer" accordion panel; the page's own JSON-LD `description` composes `<h2>What you will do</h2>` + details + `<h2>What we offer</h2>` + offer + requirements (the JSON-LD omits the third `<h2>` marker, but the page accordion shows it — the DTO keeps all three). Empty sections are skipped, like the site skips empty panels. `renewed_at`-style optional sections (`recruitmentProcess`, `responsibilities`) intentionally excluded — never populated in samples.
 
 ## Assessing publication date
 
@@ -169,17 +195,17 @@ The board hosts **the same job as two listings — one `locale: "pl"`, one `loca
 
 ## Minimal effort approach (recommended recipe with example curl commands)
 
-**Preferred for `JobOffer` fields (dates + tags at listing level)** — POST the GraphQL `searchJobs` query (see "Listing via the GraphQL API" for the query text), one request per 50 offers, stop on empty `nodes`:
+**Preferred for `JobOffer` fields (dates + tags + description at listing level)** — POST the GraphQL `searchJobs` query (see "Listing via the GraphQL API" for the query text), one request per 50 offers, stop on empty `nodes`:
 
    ```bash
    curl -sS -A "$UA" -X POST "https://bulldogjob.pl/graphql" \
      -H "Content-Type: application/json" \
-     -d '{"query":"query($l: LocaleEnum!) { searchJobs(country:\"PL\", filters:{city:[\"Remote\"]}, language:$l, order:{direction:DESC, field:PUBLISHED}, page:1, perPage:50) { totalCount nodes { id position locale publishedAt endsAt technologyTags mainTechnology roles state company { name } } } }","variables":{"l":"pl"}}'
+     -d '{"query":"query($l: LocaleEnum!) { searchJobs(country:\"PL\", filters:{city:[\"Remote\"]}, language:$l, order:{direction:DESC, field:PUBLISHED}, page:1, perPage:50) { totalCount nodes { id position locale publishedAt endsAt technologyTags mainTechnology roles state details requirements company { name } } } }","variables":{"l":"pl"}}'
    ```
 
-   Fields per node: `id` → jobboard_id + URL, `position`, `company.name`, `publishedAt` (parse with the usual ISO handler), `technologyTags` → technology_stack; `renewed_at` = None (no field exists). No per-offer fetches needed for any `JobOffer` field. Dedup caveat: pl/en duplicates share one stream (see sanity-check section).
+   Fields per node: `id` → jobboard_id + URL, `position`, `company.name`, `publishedAt` (parse with the usual ISO handler), `technologyTags` → technology_stack, `details`+`requirements` → description (join recipe in "Job offer description (`description`)"); `renewed_at` = None (no field exists). No per-offer fetches needed for any `JobOffer` field. Dedup caveat: pl/en duplicates share one stream (see sanity-check section).
 
-**SSR fallback** (also the required path when full description content is wanted):
+**SSR fallback** (no longer required for any known field — descriptions included — kept as a fallback if the GraphQL endpoint changes):
 
 1. **List**: fetch search pages with plain curl, parse the `__NEXT_DATA__` JSON with one regex, loop pages until `jobs` is empty:
 
@@ -219,5 +245,5 @@ The board hosts **the same job as two listings — one `locale: "pl"`, one `loca
 - **Cloudflare is present** (`server: cloudflare`) and issues a JS challenge (`cf-mitigated: challenge`, 403 "Just a moment...") on `https://bulldogjob.pl/` and `https://bulldogjob.pl/companies/jobs` (bare, non-search paths) — avoid those URLs.
 - No rate-limit headers observed; ~15 requests over a few minutes from one IP produced no blocks or challenges. Behavior under heavy load **unverified** — keep a modest delay between requests and expect Cloudflare could escalate.
 - No login required for listings or offer pages; salary is often hidden (`denominatedSalaryLong.hidden`), irrelevant for content extraction.
-- A public GraphQL endpoint exists (`POST https://bulldogjob.pl/graphql`, 200, no auth); introspection is disabled, but **field-name-driven queries work and are now the recommended listing source** (dates + tags per node, see "Listing via the GraphQL API").
+- A public GraphQL endpoint exists (`POST https://bulldogjob.pl/graphql`, 200, no auth); introspection is disabled, but **field-name-driven queries work and are now the recommended listing source** (dates + tags + description HTML per node, see "Listing via the GraphQL API" and "Job offer description (`description`)").
 - Recommended flags: no headless browser, no stealth, no proxy needed for the documented URL shapes.

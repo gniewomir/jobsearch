@@ -9,10 +9,11 @@ frontend itself uses (docs/hosts/justjoin.it.md):
         &sortBy=publishedAt&orderBy=descending&itemsCount=100&from={offset}
 
 Paginated by advancing `from` by len(data) until the page comes back
-empty. The listing response is sufficient for every JobOffer field —
-no per-offer fetches: dates (`publishedAt`/`lastPublishedAt`) and
-skills (`requiredSkills`/`niceToHaveSkills`) are byte-identical to the
-single-offer endpoint.
+empty. Dates and skills are complete in the listing response, but the
+description is not: each offer needs one detail fetch on
+/api/candidate-api/offers/{slug} for `body` (the full description as
+one HTML blob). Multilocation offers are N listing variants sharing
+one body, so those fetches are deduped per run by (company, position).
 
 Field mapping (verified 2026-12-04, see the host doc):
 * `lastPublishedAt` is the *original first publication* (despite the
@@ -39,6 +40,7 @@ from .http import LISTINGS_TTL, http_get_json
 from .searches import urls_for
 
 _API_OFFERS = "https://justjoin.it/api/candidate-api/offers"
+_OFFER_DETAIL_URL = "https://justjoin.it/api/candidate-api/offers/{slug}"
 _OFFER_URL = "https://justjoin.it/job-offer/{slug}"
 _PAGE_SIZE = 100
 
@@ -124,7 +126,7 @@ def _stack(offer: dict) -> list[str]:
     return names
 
 
-def _offer(raw: dict) -> JobOffer:
+def _offer(raw: dict, body: str) -> JobOffer:
     published_at = parse_iso_datetime(raw["lastPublishedAt"])
     renewed_at = None
     if raw["publishedAt"] != raw["lastPublishedAt"]:
@@ -140,6 +142,7 @@ def _offer(raw: dict) -> JobOffer:
         published_at=published_at,
         renewed_at=renewed_at,
         technology_stack=_stack(raw),
+        description=body,
     )
 
 
@@ -147,6 +150,24 @@ class JustJoinIt(JobBoard):
     """Scrape justjoin.it via its candidate-api offers listing."""
 
     name = "justjoin.it"
+
+    def __init__(self):
+        # multilocation variants share one byte-identical body — dedupe
+        # their detail fetches within one run (docs/hosts/justjoin.it.md)
+        self._bodies: dict[tuple[str, str], str] = {}
+
+    async def _body(self, raw: dict) -> str:
+        """Detail `body` — the full employer-written description as one
+        HTML blob (the listing carries no description at all)."""
+        key = (raw.get("companyName") or "", raw.get("title") or "")
+        body = self._bodies.get(key)
+        if body is None:
+            detail = await http_get_json(
+                _OFFER_DETAIL_URL.format(slug=raw["slug"])
+            )
+            body = detail.get("body") or ""
+            self._bodies[key] = body
+        return body
 
     async def offers(self) -> AsyncIterator[JobOffer]:
         for url in urls_for(self.name):
@@ -160,5 +181,5 @@ class JustJoinIt(JobBoard):
                 if not data:
                     break
                 for raw in data:
-                    yield _offer(raw)
+                    yield _offer(raw, await self._body(raw))
                 offset += len(data)

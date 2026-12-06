@@ -17,7 +17,8 @@ All decisions live here (boards only supply data, newest first):
   identity — each set keeps the first occurrence's properties and lists
   every unique url the job was encountered under
 * deduplicated offers are scored by green/red keyword lines
-  (pipeline/scoring) and written out highest score first
+  (pipeline/scoring) and written out highest score first, each with
+  its full description (markdown or raw HTML depending on the board)
 * output file data/<YYYY-MM-DD>.txt (single day) or
   data/<start>-<end>.txt (week) is overwritten on every run
 """
@@ -178,6 +179,8 @@ async def run_pipeline(start: date, end: date) -> int:
             for url in scored.urls:
                 out.write(f"# {url}\n")
             out.write(f"# {', '.join(scored.technology_stack)}\n")
+            if scored.description:
+                out.write(f"\n{scored.description}\n")
             out.write("\n\n")
             ensure_key_and_increment(stats, "written")
 

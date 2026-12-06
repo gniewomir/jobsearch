@@ -53,7 +53,7 @@ All from `GET https://massachusetts.pracuj.pl/jobOffers/listing/grouped?{same pa
 - Position name: `groupedOffers[].jobTitle`
 - Company name: `groupedOffers[].companyName` (plus `companyId`, `companyProfileAbsoluteUri`)
 - Offer URL: `groupedOffers[].offers[].offerAbsoluteUri` — canonical single-offer URL, e.g. `https://www.pracuj.pl/praca/php-c%23-developer-warszawa-prosta-68,oferta,1005250898` (offer id = the trailing number after `oferta,`; also in `offers[].partitionId`)
-- Useful extras: `technologies[]` (**expected/required techs only** — see "Technology stack" below), `lastPublicated` / `initialPublicated` (ISO timestamps), `expirationDate`, `salaryDisplayText`, `workModes[]`, `positionLevels[]`, `typesOfContract[]`, `offers[].displayWorkplace`, `isRemoteWorkAllowed`, `aiSummary` (HTML), `aboutProjectShortDescription` and `jobDescription` (**truncated to ~246 chars in the listing — do not rely on them for full content**).
+- Useful extras: `technologies[]` (**expected/required techs only** — see "Technology stack" below), `lastPublicated` / `initialPublicated` (ISO timestamps), `expirationDate`, `salaryDisplayText`, `workModes[]`, `positionLevels[]`, `typesOfContract[]`, `offers[].displayWorkplace`, `isRemoteWorkAllowed`, `aiSummary` (HTML), `aboutProjectShortDescription` and `jobDescription` (**teasers, not content: truncated to ~246 chars incl. a literal `...` suffix — see "Job offer description" below**).
 
 Note: one "grouped offer" can contain multiple `offers[]` (same job in several locations); iterate `offers[]` for distinct offer URLs.
 
@@ -66,10 +66,49 @@ Full offer JSON (needs TLS impersonation, see below):
 - `offer.attributes.jobTitle` — position name
 - `offer.attributes.displayEmployerName` — company name
 - `offer.attributes.offerAbsoluteUrl` — canonical offer URL
-- **Full description**: `offer.textSections[]` — each `{sectionType, plainText, textElements[]}` with `sectionType` ∈ `about-project`, `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `recruitment-stages`, `about-us-description`, `technologies-expected`, `technologies-optional`, `work-organization-work-style`. `plainText` is complete/untruncated (e.g. `about-project` = 347 chars here vs 246 truncated in the listing). Concatenate `plainText` of all sections for keyword whitelisting/categorization.
+- **Full description**: `offer.textSections[]` — each `{sectionType, plainText, textElements[]}` with `sectionType` ∈ `about-project`, `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `recruitment-stages`, `about-us-description`, `technologies-expected`, `technologies-optional`, `work-organization-work-style` (non-exhaustive — 2026-12-05 probing also saw `technologies-os`, `work-organization-team-members`, `development-practices`, `training-space`, `additional-module` (can repeat within one offer), `about-us-gallery`; full list in "Job offer description" below). `plainText` is complete/untruncated (e.g. `about-project` = 347 chars here vs 246 truncated in the listing). Concatenate `plainText` of all sections for keyword whitelisting/categorization; for a `description` DTO use the filtered subset (next section).
 - Also: `offer.sections[]` (structured sections with titles for rendering), `offer.aiSummary` (HTML), `offer.attributes.description` (truncated), `offer.attributes.employment` (positionLevels/workModes/typesOfContract), `offer.attributes.workplaces[]`, `offer.attributes.applying.applyUrl`, `offer.publicationDetails.*` (dates, `isActive`), `offer.attributes.categories[]` / `leadingCategory` (e.g. "Administration of systems").
 
 Alternative (worse): fetch the offer HTML page `https://www.pracuj.pl/praca/...,oferta,{id}` with curl_cffi (200, SSR'd) and parse the DOM or the embedded `__NEXT_DATA__` → `props.pageProps.dehydratedState.queries[].state.data` (same payload as the API). The API endpoint is cleaner.
+
+## Job offer description (`description`)
+
+**Live-verified 2026-12-05** on 3 offers (1005240339, 1005239472, 1005250898; PHP filter, Kraków) — listing entries compared byte-for-byte against their detail responses.
+
+**The full description exists only in the detail response.** The listing carries three teaser fields:
+
+- `groupedOffers[].jobDescription` — **byte-identical** to the detail's `offer.attributes.description` on all 3 offers. It is the detail's `responsibilities` section flattened (newlines → `", "`) and cut to ~243–246 content chars **plus a literal `...` suffix** (total len 246–249) — the ellipsis is in the data, not a display artifact.
+- `groupedOffers[].aboutProjectShortDescription` — same truncation of the `about-project` section, with the leading section-title token (`O projekcie, ` / `About the project, `) stripped; same `...` suffix.
+- `aiSummary` — **not the employer's text**: an AI-generated 2nd-person paraphrase ("Masz 4+ lat doświadczenia…"), HTML (`<ul><li>…<b>`), and it came back **in Polish even for the English-language offer** (KUBO, 1005250898). Noise for the DTO — skip it (fine as a UI preview).
+
+**Full text: `offer.textSections[].plainText`, filtered by `sectionType`.** All `sectionType` values seen across the 3 offers (non-exhaustive — offers vary): `about-project`, `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `about-us-description`, `work-organization-work-style`, `work-organization-team-members`, `development-practices`, `training-space`, `additional-module` (can appear **multiple times** with different content — iterate the array, don't dict by `sectionType`), `technologies-expected`, `technologies-optional`, `technologies-os`, `recruitment-stages`, `about-us-gallery`.
+
+**DTO filter — skip** `technologies-expected`, `technologies-optional`, `technologies-os` (already covered by `technology_stack`, see that section), `recruitment-stages` (process meta, not the job), and `about-us-gallery` (photo gallery; `plainText` is a title-only stub — e.g. `"Tak się u nas pracuje, "` — with `textElements: []`). **Include** everything else, notably `about-project`, `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `work-organization-*`, `development-practices`, `training-space`, `additional-module`, `about-us-description` (company boilerplate, borderline — it renders on the offer page, keep it).
+
+**Order:** preserve the response's array order — it matches the rendered offer page (`about-project` → work-organization* → `responsibilities` → requirements* → `offered`/`benefits` → extras → `about-us-*`). Don't hardcode an order.
+
+**`plainText` format caveats:**
+
+- One single line — **no newlines**; `plainText` is the section's `textElements` joined by `", "`. Sections are the only place to get line structure: join sections with `"\n\n"`.
+- Don't try to strip a leading "title" token: some sections carry one (`about-project` → `"About the project, …"`, `technologies-*` → `"Expected, …"`), others **don't** (`requirements-expected` starts directly with the first requirement) — stripping by the first `", "` would delete real content.
+- `textElements` can end in commas themselves → `",,"` artifacts in the joined text; harmless for search, strip only if cosmetics matter.
+- Language follows the employer's authored language (Polish for most, English for 1005250898); the `languageCode=pl` param does not force Polish.
+- Missing sections are normal (optional types are simply absent — same as `technologies-optional` in the stack section); `plainText` was present on every section in all samples, but treat missing/empty as `""`, never as an error.
+
+**Cost:** a full `description` requires the per-offer detail fetch (`/offer/{id}/composed`) — **1 extra HTTP request per offer, and it must be curl_cffi** (the endpoint is fingerprint-gated, see "Anti-bot / effort notes"). A listing-only pipeline can never produce a full `description`; the truncated `jobDescription` + `aboutProjectShortDescription` are acceptable only as a teaser/keyword pre-filter fallback (strip the trailing `...` if you store them).
+
+Recipe (extends the one in "Minimal effort approach"):
+
+```python
+DESC_SKIP = {"technologies-expected", "technologies-optional", "technologies-os",
+             "recruitment-stages", "about-us-gallery"}
+description = "\n\n".join(s["plainText"] for s in o["textSections"]
+                          if s["sectionType"] not in DESC_SKIP
+                          and s.get("plainText", "").strip())
+# → 3 753 / 6 066 / 2 520 chars for the 3 sampled offers (vs ~246-char listing teasers)
+```
+
+**DTO mapping (implemented 2026-12-06):** `description` is rebuilt from `offer.sections[]` — the same render model the offer page uses — so section order = page order, each section headed by its per-offer `title` (sections are identified by `sectionType`, **never by matching title text** — titles are employer-written and vary per offer, e.g. "Recruitment for", "Tak organizujemy naszą pracę"), subsections inline under the parent. Model types rendered: `multi-paragraph` (paragraphs newline-joined), `bullets` (newline-joined), `open-dictionary`/`open-dictionary-with-icons` (item names comma-joined, `customItems` last — matches plainText order), `percentages` (`"80% New features"`). Skipped: the whole `technologies` parent (= technology_stack), `recruitment-stages`, and `about-us-gallery` subsections (gallery). `sections[]` was present on 529/529 sampled details; the flat textSections walk (`DESC_SKIP`, response order) survives only as a fallback for its absence. Detail fetch mandatory; listing `jobDescription`/`aboutProjectShortDescription` only as truncated teaser fallback; `aiSummary` never.
 
 ## Assessing publication date
 
@@ -157,7 +196,7 @@ r = cr.get("https://massachusetts.pracuj.pl/offer/1005250898/composed?languageCo
 o = r.json()["offer"]
 print(o["attributes"]["jobTitle"], "|", o["attributes"]["displayEmployerName"])
 print(o["attributes"]["offerAbsoluteUrl"])
-text = "\n".join(t["plainText"] for t in o["textSections"])   # full description
+text = "\n".join(t["plainText"] for t in o["textSections"])   # everything incl. techs/recruitment — for a description DTO use the DESC_SKIP filter ("Job offer description")
 techs = [t for sec in o["textSections"]
          if sec["sectionType"] in ("technologies-expected", "technologies-optional")
          for t in sec.get("textElements", [])]                # required + optional stack
