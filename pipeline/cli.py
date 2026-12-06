@@ -23,6 +23,9 @@ All decisions live here (boards only supply data, newest first):
 * deduplicated offers are scored by vote_up/vote_down keyword lines
   (pipeline/scoring) and written out highest score first, each with
   its full description (markdown)
+* every scored offer is stored in the database (pipeline/db): new rows
+  enter as status 'found', re-encountered offers refresh their scrape
+  data but keep their user-curated status (shortlisted/rejected)
 * output file data/<YYYY-MM-DD>.txt (single day) or
   data/<start>-<end>.txt (week) is overwritten on every run
 """
@@ -41,7 +44,7 @@ import typer
 from markdownify import MarkdownConverter
 
 from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
-from pipeline.db import HttpCacheRepository, ensure_db
+from pipeline.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
 from pipeline.filter import BlacklistCompany, BlacklistTech, BlacklistTitle, Whitelist
 from pipeline.jobboards import BOARDS, JobBoard, JobOffer
 from pipeline.scoring import ScoreCalculator
@@ -57,29 +60,6 @@ DESCRIPTION_MARKDOWN = MarkdownConverter(
 app = typer.Typer(help="Scrape IT job offers from Polish job boards.", no_args_is_help=True)
 
 
-def today() -> date:
-    """Today's date in Europe/Warsaw."""
-    return datetime.now(WARSAW).date()
-
-
-def resolve_target(text: Optional[str]) -> tuple[date, date]:
-    """Translate the DATE argument into an inclusive (start, end) period."""
-    day = today()
-    if text is None or text == "today":
-        return day, day
-    if text == "yesterday":
-        return day - timedelta(days=1), day - timedelta(days=1)
-    if text == "week":
-        return day - timedelta(days=6), day
-    try:
-        parsed = date.fromisoformat(text)
-    except ValueError:
-        raise typer.BadParameter(
-            f"{text!r} is not a valid date: expected YYYY-MM-DD, 'yesterday', 'today' or 'week'"
-        ) from None
-    if parsed > day:
-        raise typer.BadParameter(f"{parsed.isoformat()} is in the future")
-    return parsed, parsed
 
 
 @app.callback()
@@ -97,9 +77,32 @@ def pipeline_command(
     ] = None,
 ) -> None:
     """Scrape offers from the target period into data/ (overwrites the output file)."""
+
+    def today() -> date:
+        """Today's date in Europe/Warsaw."""
+        return datetime.now(WARSAW).date()
+
+    def resolve_target(text: Optional[str]) -> tuple[date, date]:
+        """Translate the DATE argument into an inclusive (start, end) period."""
+        day = today()
+        if text is None or text == "today":
+            return day, day
+        if text == "yesterday":
+            return day - timedelta(days=1), day - timedelta(days=1)
+        if text == "week":
+            return day - timedelta(days=6), day
+        try:
+            parsed = date.fromisoformat(text)
+        except ValueError:
+            raise typer.BadParameter(
+                f"{text!r} is not a valid date: expected YYYY-MM-DD, 'yesterday', 'today' or 'week'"
+            ) from None
+        if parsed > day:
+            raise typer.BadParameter(f"{parsed.isoformat()} is in the future")
+        return parsed, parsed
+
     start, end = resolve_target(day)
     asyncio.run(run_pipeline(start, end))
-
 
 @app.command(name="cache-clear")
 def cache_clear_command() -> None:
@@ -108,25 +111,8 @@ def cache_clear_command() -> None:
         removed = HttpCacheRepository(conn).clear()
     print(f"[db] removed {removed} cached http responses", flush=True)
 
-
-def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
-    effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
-    if effective_at is None:
-        raise ValueError(f"Offer {offer.url} has no published or renewed date")
-    effective_day = effective_at.astimezone(WARSAW).date()
-    return effective_day < start or effective_day > end
-
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
-
-def clean_description(description: str) -> str:
-    """Markdown form of a raw description. Descriptions are never
-    full pages — wrapping in a div gives the parser one root; raw
-    HTML becomes markdown while markdown passes through (see
-    docs/hosts/ for per-board description composition)."""
-    if not description:
-        return description
-    return DESCRIPTION_MARKDOWN.convert(f"<div>{description}</div>").strip()
 
 async def run_pipeline(start: date, end: date) -> int:
     now = datetime.now(WARSAW)
@@ -144,6 +130,14 @@ async def run_pipeline(start: date, end: date) -> int:
         never touch shared state."""
         board = board_cls()
         board_accepted: list[JobOffer] = []
+
+        def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
+            effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
+            if effective_at is None:
+                raise ValueError(f"Offer {offer.url} has no published or renewed date")
+            effective_day = effective_at.astimezone(WARSAW).date()
+            return effective_day < start or effective_day > end
+
         async for offer in board.offers():
             if is_outside_target_period(offer, start, end):
                 continue
@@ -163,8 +157,12 @@ async def run_pipeline(start: date, end: date) -> int:
     )
 
     def with_markdown_description(offer: JobOffer) -> JobOffer:
-        """A copy of the offer with its description normalized to markdown
-        (unchanged when there is no description to normalize)."""
+
+        def clean_description(description: str) -> str:
+            if not description:
+                return description
+            return DESCRIPTION_MARKDOWN.convert(f"<div>{description}</div>").strip()
+
         if not offer.description:
             return offer
         return replace(offer, description=clean_description(offer.description))
@@ -195,8 +193,18 @@ async def run_pipeline(start: date, end: date) -> int:
             # if scored.description:
             #     out.write(f"\n{scored.description}\n")
             out.write("\n\n")
-
     log_message(f"written {len(deduplicated)} offers to {output_path}")
+
+    # store every scored offer in the database (data/jobsearch.db):
+    # new rows enter as 'found'; a re-encountered offer refreshes its
+    # scrape data but keeps its user-curated status (shortlisted/rejected
+    # survive re-scrapes).
+    with closing(ensure_db()) as conn:
+        offer_repository = OfferRepository(conn)
+        for scored in scored_offers:
+            offer_repository.upsert(OfferRecord.from_deduplicated(scored))
+    log_message(f"stored {len(scored_offers)} offers in the database")
+
     return 0
 
 
