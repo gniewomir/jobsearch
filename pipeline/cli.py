@@ -170,9 +170,7 @@ async def run_pipeline(start: date, end: date) -> int:
         return replace(offer, description=clean_description(offer.description))
 
     # normalize every accepted description to markdown.
-    # Boards deliver raw HTML, plain text or markdown, so the same pass
-    # converts HTML and passes the rest through — before dedup, so the
-    # kept first-occurrence properties already carry the final form.
+    # Boards deliver raw HTML, plain text or markdown
     accepted = [with_markdown_description(offer) for offer in accepted]
 
     # deduplicate the accepted offers.
