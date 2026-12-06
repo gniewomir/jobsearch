@@ -12,7 +12,7 @@ All decisions live here (boards only supply data, newest first):
 
 * an offer published or renewed outside the target period is skipped
 * an offer must satisfy every keyword spec (pipeline/filter), or it is
-  skipped — counted per failing spec for visibility
+  skipped
 * every accepted offer's description is normalized to markdown — run
   through markdownify wrapped in a div (descriptions arrive as raw
   HTML or markdown, never full pages; ATX headings, no escaping of
@@ -29,10 +29,10 @@ All decisions live here (boards only supply data, newest first):
 from __future__ import annotations
 
 import asyncio
-import json
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta
+from itertools import chain
 from pathlib import Path
 from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
@@ -116,12 +116,6 @@ def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
     effective_day = effective_at.astimezone(WARSAW).date()
     return effective_day < start or effective_day > end
 
-def ensure_key_and_increment(stats: dict[str, int], key: str) -> int:
-    if key not in stats:
-        stats[key] = 0
-    stats[key] += 1
-    return stats[key]
-
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
 
@@ -144,69 +138,58 @@ async def run_pipeline(start: date, end: date) -> int:
     deduplicator = OfferDeduplicator()
     score_calculator = ScoreCalculator()
 
-    stats: dict[str, int] = {}
-
-    async def scrape_board(board_cls: type[JobBoard]) -> tuple[dict[str, int], list[JobOffer]]:
-        """Scrape one board to completion: filter, count, and return
-        (per-board stats, accepted offers) — within-board order is
-        preserved; concurrent boards never touch shared state."""
+    async def scrape_board(board_cls: type[JobBoard]) -> list[JobOffer]:
+        """Scrape one board to completion: filter and return accepted
+        offers — within-board order is preserved; concurrent boards
+        never touch shared state."""
         board = board_cls()
-        board_stats: dict[str, int] = {}
         board_accepted: list[JobOffer] = []
         async for offer in board.offers():
             if is_outside_target_period(offer, start, end):
-                ensure_key_and_increment(board_stats, "skipped_outside_period")
-                ensure_key_and_increment(board_stats, f"skipped_outside_period_{board.name}")
                 continue
-            ensure_key_and_increment(board_stats, "found")
-            ensure_key_and_increment(board_stats, f"found_{board.name}")
-
-            failing = [spec for spec in specs if not spec.is_satisfied_by(offer)]
-            if failing:
-                for spec in failing:
-                    ensure_key_and_increment(board_stats, f"skipped_{spec.name}")
-                    ensure_key_and_increment(board_stats, f"skipped_{spec.name}_{board.name}")
+            if any(not spec.is_satisfied_by(offer) for spec in specs):
                 continue
-
             board_accepted.append(offer)
         log_message(f"[{board.name}] done")
-        return board_stats, board_accepted
+        return board_accepted
 
-    # Loop 1: scrape and filter — all boards concurrently on one thread
+    # scrape and filter — all boards concurrently on one thread
     # (asyncio, docs/adr/0001), then merged in BOARDS order so that
     # downstream dedup/output stay deterministic.
-    results = await asyncio.gather(*(scrape_board(board_cls) for board_cls in BOARDS))
-    accepted: list[JobOffer] = []
-    for board_stats, board_accepted in results:
-        for key, value in board_stats.items():
-            stats[key] = stats.get(key, 0) + value
-        accepted.extend(board_accepted)
+    accepted: list[JobOffer] = list(
+        chain.from_iterable(
+            await asyncio.gather(*(scrape_board(board_cls) for board_cls in BOARDS))
+        )
+    )
 
-    # Loop 1.5: normalize every accepted description to markdown.
+    def with_markdown_description(offer: JobOffer) -> JobOffer:
+        """A copy of the offer with its description normalized to markdown
+        (unchanged when there is no description to normalize)."""
+        if not offer.description:
+            return offer
+        return replace(offer, description=clean_description(offer.description))
+
+    # normalize every accepted description to markdown.
     # Boards deliver raw HTML, plain text or markdown, so the same pass
     # converts HTML and passes the rest through — before dedup, so the
     # kept first-occurrence properties already carry the final form.
-    accepted = [
-        offer
-        if not offer.description
-        else replace(offer, description=clean_description(offer.description))
-        for offer in accepted
-    ]
+    accepted = [with_markdown_description(offer) for offer in accepted]
 
-    # Loop 2: deduplicate the accepted offers.
-    deduplicated: list[DeduplicatedJobOffer] = []
-    for deduped in deduplicator.deduplicate(accepted):
-        if len(deduped.urls) > 1:
-            stats["dedup_merged"] = stats.get("dedup_merged", 0) + len(deduped.urls) - 1
-        deduplicated.append(deduped)
+    # deduplicate the accepted offers.
+    deduplicated: list[DeduplicatedJobOffer] = list(deduplicator.deduplicate(accepted))
 
-    # Loop 3: score the deduplicated offers and write them out, best first.
+    # score the deduplicated offers, best first.
+    scored_offers: list[DeduplicatedJobOffer] = list(
+        score_calculator.sort_by_score(deduplicated)
+    )
+
+    # write the scored offers out, best first.
     with output_path.open("w", encoding="utf-8") as out:
         out.write(
             f"# job offers (published between {period}, Europe/Warsaw)"
             f" scraped on {now:%Y-%m-%d}\n\n"
         )
-        for scored in score_calculator.sort_by_score(deduplicated):
+        for scored in scored_offers:
             out.write(f"# {scored.position_name} — {scored.company_name} - {scored.published_at}/{scored.renewed_at} - score {scored.score}\n")
             for url in scored.urls:
                 out.write(f"# {url}\n")
@@ -214,9 +197,7 @@ async def run_pipeline(start: date, end: date) -> int:
             if scored.description:
                 out.write(f"\n{scored.description}\n")
             out.write("\n\n")
-            ensure_key_and_increment(stats, "written")
 
-    print(json.dumps(stats, indent=2, ensure_ascii=False, default=str))
     log_message(f"written {len(deduplicated)} offers to {output_path}")
     return 0
 
