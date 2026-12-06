@@ -47,11 +47,22 @@ Filtering happens via the **`rawSearch` criteria string** in the POST body. Mult
 | `requirement` (tech skill) | `requirement=TypeScript` | 1649 hits; `keyword=TypeScript` auto-maps to requirement |
 | `category` | `category=frontend` | 384 hits |
 | `company` | `company=Software Mansion` | parsed as `company=software` + `keyword=mansion` (multi-word falls back to keyword search, totalCount 1) |
-| others (from JS bundle) | `salary`, `country`, `province`, `employment`, `jobLanguage`, `jobPosition`, `id`, `keyword` | present in `criteriaSearch` object |
+| others (from JS bundle) | `salary`, `country`, `province`, `employment`, `jobLanguage`, `jobPosition`, `id`, `keyword` | present in `criteriaSearch` object; `jobLanguage` live-verified 2026-12-06 — ISO codes only, filters server-side, non-ISO values crash with HTTP 500 (see "English locale") |
 
 Other filters via query params: `sort=NEWEST` (matches `?sort=newest`), `region`, `withSalaryMatch=true`, `includeNoSalary=false`. Salary display via `salaryCurrency=PLN&salaryPeriod=MONTH` (**required**; missing `salaryCurrency` → 400 `"Required parameter 'salaryCurrency' is not present."`, wrong `salaryPeriod=MONTHLY` → 500, correct is `MONTH`).
 
 The user-facing URL `?criteria=seniority%3Dmid,senior` decodes exactly to a rawSearch string (`seniority=mid,senior`), so URL → API body mapping is trivial.
+
+## English locale — `jobLanguage=en`: the only server-side language filter among these boards
+
+Live-verified 2026-12-06:
+
+- **`rawSearch` supports `jobLanguage=<ISO 639-1 code>` and it filters server-side**: `city=krakow seniority=mid,senior` → 501 hits; adding `jobLanguage=en` → 472; `jobLanguage=pl` → 155; `jobLanguage=de` → 4. The applied value is echoed in `criteriaSearch.jobLanguage`. Sum(en)+sum(pl) > total ⟹ offers can carry multiple declared languages (OR matching).
+- **Value vocabulary is strict ISO codes**: `english` and `angielski` do not filter-and-ignore — they **crash the search with HTTP 500 "Internal server error"** (same failure family as `salaryPeriod=MONTHLY` → 500). Use `en`, `pl`, `de`, …
+- **Semantics caveat**: the filter keys on the employer-*declared* job-language field, not the body language — 5/5 sampled `jobLanguage=en` hits had `recruitment.languages: []` with English bodies, and per "Job offer description" the declared languages never predict body language anyway. Treat `jobLanguage=en` as "offers declaring English", not "offers written in English".
+- No other locale surface: `Accept-Language: en-US,en;q=0.9` and `?language=en` on `GET /api/posting/{url}` → **byte-identical** responses; no EN UI — `https://nofluffjobs.com/en` redirects into `/pl/…` (the stray `en` path segment even gets rewritten into `?criteria=keyword=en`, i.e. the URL grammar treats it as a keyword, not a locale). The leading path segment of site URLs is the locale and only `pl` is valid.
+
+**English lever**: add `jobLanguage=en` to the `rawSearch` string (e.g. `"city=krakow seniority=mid,senior jobLanguage=en"`) for a genuine server-side English filter — with the declared-vs-body caveat above.
 
 ## Extracting required data from a listing (position name, company name, offer URL)
 

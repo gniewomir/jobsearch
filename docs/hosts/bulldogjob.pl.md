@@ -95,9 +95,20 @@ with JSON body `{"query": "...", "variables": {"l": "pl"}}`. Verified details:
 - **No renewal-ish field exists on the `Job` type** — schema-level error probes on `lastPublishedAt`, `renewedAt`, `updatedAt`, `refreshedAt`, `createdAt`, `postedAt`, `date`, `firstPublishedAt`, `refreshAt`, `renewed`, `modifiedAt` all return `Field 'X' doesn't exist on type 'Job'` (while `state`, `mainTechnology`, `technologyTags`, `roles` return values, so the probes are meaningful).
 - `order: {direction: ASC, field: PUBLISHED}` also works and gives the **oldest offers first** — handy for whole-board date-distribution inspection.
 - ~30 GraphQL POSTs over a few minutes produced no blocks/challenges (same as SSR requests).
+- **Unfiltered-board caveat (2026-12-06)**: for the *unfiltered* whole-board query the two surfaces disagree — GraphQL `filters: {}` reports `totalCount: 1144` while the SSR page `/companies/jobs/s/order,published,desc` reports `totalCount: 567` (stable, same-minute probes; SSR page 1 also shows a different locale mix — 30 en + 20 pl — than GraphQL's PUBLISHED-DESC page 1, i.e. different node sets/orders, cause unverified). Filtered queries agreed exactly in the 2026-12-04 recon (`city,Remote` → 269 both). The pipeline only issues filtered queries, so this does not affect it — but whole-board counts from the two surfaces are not interchangeable.
 
 This makes the GraphQL endpoint the **recommended listing source**: one request per 50 offers yields id, position, company name, dates and tags — with the SSR listing + per-offer pages remaining a valid fallback. **Descriptions, too, are selectable at listing level (verified 2026-12-05, see "Job offer description (`description`)") — so NO per-offer fetch is needed for any known `JobOffer` field except that `renewed_at` does not exist for this host (see next sections).**
 
+
+## English locale — no server-side filter; per-listing `locale` is the lever
+
+Live-verified 2026-12-06:
+
+- `JobFilters` has **no language/locale key**: `filters: {language: ["en"]}` and `filters: {locale: ["en"]}` both fail schema validation with `argumentNotAccepted` (GraphQL names the offending argument). There is no way to filter the stream to EN listings server-side.
+- The `language: $l` variable (`LocaleEnum`) does not affect the data: identical `searchJobs` queries with `l: "pl"` and `l: "en"` returned **byte-identical** nodes (id, locale, dates, tags, roles, state, details, requirements, offer, benefits). It only localizes label-ish fields the site requests (per the 2026-12-04 recon) — keep it as a variable; its value is cosmetic for scraping.
+- No EN site: `https://bulldogjob.pl/en/companies/jobs/s/...` → **404** (no `/en` route namespace).
+
+**English lever (client-side) — measured 2026-12-06 and found marginal**: every listing node carries `locale: "pl" | "en"`, and the same physical job *can* exist as two listings with translated `details`/`requirements` (see the pl/en sanity-check section). But across the whole live board (1,144 GraphQL offers) only 78 nodes are `pl`-locale, only ~7 have an `en` twin under a (company slug, sorted technologyTags, mainTechnology, |ΔpublishedAt| ≤ 48h) pairing heuristic, and 71 pl listings have **no English version at all** — several are English-titled international employers (Kraken, CISCO, Visa, P&G, Redpanda) with Polish descriptions. Consequently a `locale == "en"`-only scrape *drops* those 71 offers (wrong semantics for "prefer English if it exists"), and pair-and-prefer-en fixes at most ~7 near-duplicate pairs via fuzzy matching. `language: "en"` in the query does NOT filter for you. Recommendation: scrape both locales and accept pl/en twins as distinct offers — the pipeline's documented decision (`pipeline/jobboards/bulldogjob_pl.py` docstring).
 
 ## Extracting required data from a listing (position name, company name, offer URL)
 
@@ -192,6 +203,8 @@ Fetch the offer URL with plain curl (verified HTTP 200, ~109 KB, SSR). Parse the
 ## Sanity check: pl/en duplicate listings (dedup caveat for `jobboard_id`)
 
 The board hosts **the same job as two listings — one `locale: "pl"`, one `locale: "en"` — with different ids and slightly staggered `publishedAt`**. Verified pair: `269893-konsultant-sap-hcm-py-poznan-teamquest` (pl, 2026-12-03T08:20:38+01:00) vs `270546-consultant-sap-hcm-poznan-teamquest` (en, 2026-12-04T08:21:22+01:00) — same company (TeamQuest), same `technologyTags`, same `mainTechnology`, descriptions are translations of each other. The default listing **mixes both locales in one stream** (page 1 of `city,Remote`: 40 `en` + 10 `pl`), and the GraphQL `language` argument does not filter them out. Consumers should dedup (e.g. on normalized company+position or canonical URL) or pick one locale deliberately, otherwise the same physical offer enters the dataset twice with different `jobboard_id`s.
+
+**Measured rarity (2026-12-06, whole-board GraphQL scan)**: dual-locale pairs are uncommon — 1,144 live offers split 1,066 `en` / 78 `pl`, and only ~7 pl nodes had an `en` twin under a (company slug, sorted `technologyTags`, `mainTechnology`, |Δ`publishedAt`| ≤ 48h) heuristic; the other 71 pl listings have no English variant (some are English-titled jobs at international employers — Kraken, CISCO, Visa, P&G, Redpanda — with Polish descriptions). The dedup caveat is real but marginal; the pipeline deliberately keeps both variants.
 
 ## Minimal effort approach (recommended recipe with example curl commands)
 

@@ -1,0 +1,1 @@
+* If job offer has multiple language versions prefer english

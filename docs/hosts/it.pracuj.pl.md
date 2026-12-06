@@ -46,6 +46,18 @@ The site's URL params map 1:1 to API query params (observed from the live page's
 Example count call the site itself makes:
 `GET https://massachusetts.pracuj.pl/jobOffers/listing/count?rd=30&wm=home-office&wm=full-office&wm=hybrid&itth=40&wp=Krak%C3%B3w&p=7&pn=1&rop=50&iwhpl=true&subservice=1`
 
+## English locale — `languageCode=en` localizes labels & teasers, never employer text
+
+Live-verified 2026-12-06: **both API endpoints honor a `languageCode=en` query param** (the site's own calls default to `languageCode=pl`):
+
+- **Listing** (`/jobOffers/listing/grouped`): display strings localize — `positionLevels` ("Starszy specjalista / Starsza specjalistka (senior)" → "Senior specialist (Senior)"), `typesOfContract` ("Kontrakt B2B" → "B2B contract"), `workModes` ("Praca hybrydowa (2 dni w mies. stacjonarnie)" → "Hybrid work (2 days per mth. on-site)"), `salaryDisplayText` ("26 000–32 000 zł netto (+ VAT) / mies." → "… net (+ VAT) / mth."), `primaryTargetSiteText`, and `aiSummary` on every group (5/5 sampled). Some offers additionally return English `jobTitle` / `jobDescription` / `aboutProjectShortDescription` variants (1/5 `jobTitle`s, 2/5 `jobDescription`s differed in a Kraków JavaScript sample; EN-authored offers are identical under both codes).
+- **Detail** (`/offer/{id}/composed`): same taxonomy localization (`attributes.categories[].name` "Administrowanie systemami" → "Administration of systems", `employment.*` labels), plus `attributes.description` (the teaser) in English. **`aiSummary` is machine-translated into English even for PL-authored offers** (offer 1005213522: Polish summary under `languageCode=pl`, idiomatic English under `languageCode=en`) — this corrects the earlier "Polish even for EN offers" note below: `aiSummary` follows `languageCode`, not the offer's language.
+- **Employer-authored content is NOT translated**: `textSections` and `sections` (the `description` DTO source, incl. employer-written section titles like "Twój zakres obowiązków") are **byte-identical** under `languageCode=pl` and `languageCode=en` — they stay in the employer's authored language.
+- Invalid codes fall back silently: `languageCode=xx` → HTTP 200 with the Polish payload (`aiSummary` equals the `languageCode=pl` value).
+- `languageCode` does not filter: it changes no result set (it's a content-language selector). There is no language *filter* either — `language` / `lang` / `el` listing params are ignored (counts unchanged).
+
+**English lever**: append `languageCode=en` to both endpoints — zero extra requests, English labels/salary strings/aiSummary and English title/description variants where they exist; expect the description body itself to remain in the employer's language (which on the IT vertical is frequently English anyway). **The pipeline requests `languageCode=en` on both endpoints since 2026-12-06** (`pipeline/jobboards/it_pracuj_pl.py` — `_FIXED_PARAMS` on the listing + `DETAIL_URL`). Re-verified at the switch: offers whose `jobTitle` localizes ("Deweloper / Deweloperka ServiceNow" → "ServiceNow Developer", "PHP Developer (m/k)" → "PHP Developer (m/f)") still return **byte-identical** `textSections`/`sections` under both codes — the description body is single-language authored and never switches, so `languageCode=en` is a safe "prefer English if it exists" selector.
+
 ## Extracting required data from a listing (position name, company name, offer URL)
 
 All from `GET https://massachusetts.pracuj.pl/jobOffers/listing/grouped?{same params}` (plain curl, HTTP 200, `application/json`):
@@ -79,7 +91,7 @@ Alternative (worse): fetch the offer HTML page `https://www.pracuj.pl/praca/...,
 
 - `groupedOffers[].jobDescription` — **byte-identical** to the detail's `offer.attributes.description` on all 3 offers. It is the detail's `responsibilities` section flattened (newlines → `", "`) and cut to ~243–246 content chars **plus a literal `...` suffix** (total len 246–249) — the ellipsis is in the data, not a display artifact.
 - `groupedOffers[].aboutProjectShortDescription` — same truncation of the `about-project` section, with the leading section-title token (`O projekcie, ` / `About the project, `) stripped; same `...` suffix.
-- `aiSummary` — **not the employer's text**: an AI-generated 2nd-person paraphrase ("Masz 4+ lat doświadczenia…"), HTML (`<ul><li>…<b>`), and it came back **in Polish even for the English-language offer** (KUBO, 1005250898). Noise for the DTO — skip it (fine as a UI preview).
+- `aiSummary` — **not the employer's text**: an AI-generated 2nd-person paraphrase ("Masz 4+ lat doświadczenia…"), HTML (`<ul><li>…<b>`), and it came back **in Polish even for the English-language offer** (KUBO, 1005250898) under `languageCode=pl` — the summary follows the `languageCode` request param, not the offer's language (`languageCode=en` returns an English summary, see "English locale"). Noise for the DTO — skip it (fine as a UI preview).
 
 **Full text: `offer.textSections[].plainText`, filtered by `sectionType`.** All `sectionType` values seen across the 3 offers (non-exhaustive — offers vary): `about-project`, `responsibilities`, `requirements-expected`, `requirements-optional`, `offered`, `benefits`, `about-us-description`, `work-organization-work-style`, `work-organization-team-members`, `development-practices`, `training-space`, `additional-module` (can appear **multiple times** with different content — iterate the array, don't dict by `sectionType`), `technologies-expected`, `technologies-optional`, `technologies-os`, `recruitment-stages`, `about-us-gallery`.
 
@@ -205,7 +217,7 @@ EOF
 
 4. Use one shared HTTP session (cookies are not required; `__cf_bm` is set automatically and can be ignored). Keep a sane delay (e.g. 1–2 s between detail fetches) as a courtesy — 25 rapid listing requests returned all 200 with no 429, but behavior under sustained load is unverified.
 
-Tip: `curl_cffi`'s `impersonate="chrome"` also fetches the listing/HTML pages fine, so you can use it uniformly for everything; plain curl suffices for everything except `/offer/{id}/composed`.
+Tip: `curl_cffi`'s `impersonate="chrome"` also fetches the listing/HTML pages fine, so you can use it uniformly for everything; plain curl suffices for everything except `/offer/{id}/composed`. Swapping `languageCode=pl` → `languageCode=en` on either endpoint localizes labels/teasers/aiSummary without changing result sets — see "English locale".
 
 ## Anti-bot / effort notes
 

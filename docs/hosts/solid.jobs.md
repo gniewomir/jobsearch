@@ -54,6 +54,16 @@ For a scraper, replicate the filtering **locally** against the JSON array. Relev
 
 The frontend filter param set (from bundle `getSearchObject()`): `cities, categories, subcategories, experiences, contractTypes, remotePossible, searchTerm, parsedSearchTerm, positionFilter, minimumSalary, maximumSalary`.
 
+## English locale — none; per-offer `language` only in the detail response
+
+Live-verified 2026-12-06:
+
+- The API ignores `Accept-Language` entirely: listing (`/api/offers?division=it`) and detail (`/api/offers/{id}/{slug}`) responses are **byte-identical** with and without `Accept-Language: en-US,en;q=0.9`; `?language=en` on the detail is equally a no-op. There is no locale/translation surface (consistent with this API ignoring filter params wholesale).
+- The description joiner heading `Kogo poszukujemy?` is hardcoded Polish even on `language: en` offers (see "Job offer description") — no knob changes it.
+- The only language datum is `jobOfferDetails.language` (`pl`/`en`) — and it exists **only in the detail response**; the 29-key listing item has no language field.
+
+**English lever**: none server-side — English is not requestable and not filterable. Detect after the detail fetch (`language == "en"`, or heuristically from the text); at listing level the language is unknowable.
+
 ## Extracting required data from a listing (position name, company name, offer URL)
 
 All three come straight from the single `/api/offers?division=it` array. Verified example item (id 37711):

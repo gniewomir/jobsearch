@@ -86,6 +86,17 @@ Live-verified details:
 - Listing `workModes` strings are localized inconsistently across offers (`"hybrid"`/`"hybrydowa"`, `"full office"`/`"stacjonarna"`, `"remote"`/`"zdalna"`) — cosmetic only; use the canonical `workModeCodes` above for filtering and don't pattern-match on the raw strings.
 
 
+## English locale — no negotiation; per-offer `language` only
+
+Live-verified 2026-12-06: **there is no way to ask the API for English content, and no server-side language filter.**
+
+- `Accept-Language: en-US,en;q=0.9` on `POST /offers/_search` → **byte-identical** response to a request without it (same 3,861 `offersCount`, same language mix: 20 `en` / 30 `pl` in the first 50).
+- `Accept-Language: en` on `GET /offers/{id}`, and `?languageCode=en` / `?language=en` query params on it → **byte-identical** detail responses.
+- A `language` (string) or `languages` / `languageIds` / `languageCodes` (array) field added to the `_search` JSON body is **silently dropped**: full-board `offersCount` unchanged, no error, no trace in the `filters` echo — the filter model has no language facet.
+- All employer text and section titles come back in the offer's own authored language (detail `language` field, `pl`/`en`), keyed by the offer, not by the request.
+
+**The only English lever is client-side**: every listing element carries `language` (`"pl"`/`"en"`) — filter `offers[]` on `language == "en"` after fetching. No translated variant of a PL offer is obtainable.
+
 ## Extracting required data from a listing (position name, company name, offer URL)
 
 From each element of `offers[]` in the `POST /offers/_search` response (also identical to `offersResponse.offers` in `__NEXT_DATA__`):

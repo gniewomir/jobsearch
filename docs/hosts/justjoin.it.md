@@ -57,6 +57,16 @@ URL path carries location + technology: `/job-offers/{city}/{category}` (e.g. `k
 
 Pitfall: unrecognized params are **silently ignored** (no error, same result set), so always sanity-check that a filter actually changes `totalItems`. One exception: `sortBy` **is validated** — invalid values (e.g. `lastPublishedAt`, `relevance`, `createdAt`) return HTTP 400 with `{"errors":{"SortBy":["The value '...' is not valid."]}}`. Verified valid values: `publishedAt` (default) and `salary`. There is **no way to sort by first-publication date** server-side.
 
+## English locale — locale-agnostic API; `languages=en` filters workplace language
+
+Live-verified 2026-12-06:
+
+- The candidate API ignores `Accept-Language` completely: listing requests with `Accept-Language: pl-PL,pl` and with `Accept-Language: en-US,en;q=0.9` returned **byte-identical** responses, and so did an offer-detail fetch. There is no locale or translation knob — `body` comes back in whatever language the employer wrote it (body language is independent of `languages[]`, see "Job offer description").
+- The site itself is English-first; nothing to negotiate.
+- The only language-related request parameter is **`languages=en`** (repeatable, ISO codes): a **workplace-language filter, not a locale switch** — verified on `categories=javascript&publishedSinceDays=7`: 60 offers unfiltered → 24 with `languages=en`. OR semantics: an offer declaring both `pl` and `en` matches `languages=en` (sampled hits carried `[pl C1, en C1]`-style lists).
+
+**English lever**: `languages=en` selects offers whose declared *spoken workplace* language includes English — a reasonable proxy for English-language jobs, but it says nothing about the body language (see the description-section caveat).
+
 ## Extracting required data from a listing (position name, company name, offer URL)
 
 From each element of `data[]` in `/api/candidate-api/offers`:

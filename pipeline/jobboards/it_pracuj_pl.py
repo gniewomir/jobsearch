@@ -12,7 +12,7 @@ and field mappings in docs/hosts/it.pracuj.pl.md):
   One grouped offer holds the data shared by all its locations plus
   offers[] (the same job in several workplaces) — each inner offer is
   a distinct job offer.
-* GET /offer/{offerId}/composed?languageCode=pl — full offer detail.
+* GET /offer/{offerId}/composed?languageCode=en — full offer detail.
   This one path IS TLS-fingerprint-gated (403 for urllib even with
   browser headers) and goes through curl_cffi Chrome impersonation.
   The full technology stack (required + optional) and the full
@@ -45,13 +45,19 @@ from .searches import urls_for
 
 API_BASE = "https://massachusetts.pracuj.pl"
 LISTING_URL = API_BASE + "/jobOffers/listing/grouped"
-DETAIL_URL = API_BASE + "/offer/{job_id}/composed?languageCode=pl"
+DETAIL_URL = API_BASE + "/offer/{job_id}/composed?languageCode=en"
 # bare listing page used to resolve a workplace slug to its API name
 CITY_PAGE_URL = "https://it.pracuj.pl/praca/{slug};wp"
 
 _ROWS_PER_PAGE = 50
-# appended to every listing query (it.pracuj.pl is subservice=1)
+# appended to every listing query (it.pracuj.pl is subservice=1).
+# languageCode=en is the English-preference knob (docs "English locale"):
+# a content selector, not a filter — where the board has English
+# variants (jobTitle "(m/k)"→"(m/f)", "Deweloper/… ServiceNow"→
+# "ServiceNow Developer", labels, salaryDisplayText) it serves them,
+# and it never changes employer-authored description text.
 _FIXED_PARAMS = [
+    ("languageCode", "en"),
     ("rop", str(_ROWS_PER_PAGE)),
     ("iwhpl", "true"),
     ("subservice", "1"),
@@ -60,7 +66,7 @@ _FIXED_PARAMS = [
 # repeatable params to the API
 _LIST_PARAMS = {"wm", "itth"}
 # params owned by this module — never copied from a search URL
-_OWN_PARAMS = {"pn", "rop", "iwhpl", "subservice"}
+_OWN_PARAMS = {"pn", "rop", "iwhpl", "subservice", "languageCode"}
 
 _OFFER_ID_RE = re.compile(r"oferta,(\d+)")
 _NEXT_DATA_RE = re.compile(

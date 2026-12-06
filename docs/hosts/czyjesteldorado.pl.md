@@ -77,6 +77,16 @@ Filters are plain URL query params (repeated as `name[]=value` for multi-select)
 
 Both example URLs from the brief returned `HTTP 200` with 25 jobs on page 1.
 
+## English locale — none (PL-only aggregator; client-side signal only)
+
+Live-verified 2026-12-06:
+
+- `Accept-Language: en-US,en;q=0.9` on `/search` changes nothing but per-request noise (`cf-ray`, `searchTimeMs`, challenge-platform tokens) — the embedded `jobs` data is **byte-identical**.
+- `language[]=en`, `requiredLanguage[]=en`, `lang=en` query params are **ignored** (same 25-job page 1 as without); `/en/search` → **404**. The site has no EN locale and no language filter param (the client JS filter set has none either).
+- Content language follows the upstream board/employer — descriptions are ingested verbatim; `summary` is the aggregator's paraphrase and matches the body's language.
+
+**English lever (weak, client-side)**: each job carries `requiredLanguages[]` (e.g. `[{ "language": "en", "level": "unknown" }]`) — the upstream offer's required spoken language. Filter on it to bias toward English-friendly offers, but it says nothing about the description's language.
+
 ## Extracting required data from a listing (position name, company name, offer URL)
 
 All three come straight from each job object in the listing flight payload:
