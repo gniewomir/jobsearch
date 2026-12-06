@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import re
+from html import escape
 from typing import AsyncIterator
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
@@ -285,9 +286,13 @@ class ItPracujPl(JobBoard):
         offer page renders from: sections in page order, each headed by
         the employer's own title (title texts are per-offer; sections are
         identified by sectionType, never by matching title strings) with
-        its subsections inline. `technologies` (technology_stack) and
-        `recruitment-stages` are skipped. Falls back to the flat
-        textSections walk if the render model is ever absent."""
+        its subsections inline. Titles are emitted as HTML <h2>/<h3>
+        tags and content is HTML-escaped, so the consumer's markdownify
+        pass renders them as markdown headings — the flat plain-text
+        composition lost section separation there. `technologies`
+        (technology_stack) and `recruitment-stages` are skipped. Falls
+        back to the flat textSections walk if the render model is ever
+        absent."""
         offer = detail.get("offer") or {}
         sections = offer.get("sections") or []
         if not sections:
@@ -297,22 +302,23 @@ class ItPracujPl(JobBoard):
             for section in offer.get("textSections") or []
         }
 
-        def block(section: dict) -> str:
-            """Title + own content + subsection blocks of one section,
+        def block(section: dict, depth: int = 0) -> str:
+            """Heading + own content + subsection blocks of one section,
             '' when nothing renderable survived (gallery-only, ...)."""
             pieces: list[str] = []
             title = (section.get("title") or "").strip()
             if title:
-                pieces.append(title)
+                tag = f"h{min(depth + 2, 6)}"
+                pieces.append(f"<{tag}>{escape(title)}</{tag}>")
             text = render_section_model(section.get("model") or {})
             if not text:
                 text = plain_by_type.get(section.get("sectionType") or "", "")
             if text:
-                pieces.append(text)
+                pieces.append(escape(text))
             for sub in section.get("subSections") or []:
                 if sub.get("sectionType") in _DESC_SKIP_SUBSECTIONS:
                     continue
-                pieces.append(block(sub))
+                pieces.append(block(sub, depth + 1))
             return "\n".join(pieces)
 
         blocks = [
@@ -326,10 +332,12 @@ class ItPracujPl(JobBoard):
     def _flat_description(offer: dict) -> str:
         """Fallback composition from the flat textSections: plainText of
         every non-skipped sectionType, response order — used only if the
-        sections[] render model is absent (never seen in samples)."""
+        sections[] render model is absent (never seen in samples). Each
+        section becomes one HTML paragraph, so the consumer's markdown
+        pass keeps sections separated by blank lines."""
         sections = offer.get("textSections") or []
-        return "\n\n".join(
-            section["plainText"]
+        return "\n".join(
+            f"<p>{escape(section['plainText'])}</p>"
             for section in sections
             if section.get("sectionType") not in _DESC_SKIP_SECTION_TYPES
             and section.get("plainText")

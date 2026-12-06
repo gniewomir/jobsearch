@@ -13,12 +13,16 @@ All decisions live here (boards only supply data, newest first):
 * an offer published or renewed outside the target period is skipped
 * an offer must satisfy every keyword spec (pipeline/filter), or it is
   skipped — counted per failing spec for visibility
+* every accepted offer's description is normalized to markdown — run
+  through markdownify wrapped in a div (descriptions arrive as raw
+  HTML or markdown, never full pages; ATX headings, no escaping of
+  literal * and _)
 * accepted offers are deduplicated by (slugified company, position)
   identity — each set keeps the first occurrence's properties and lists
   every unique url the job was encountered under
 * deduplicated offers are scored by green/red keyword lines
   (pipeline/scoring) and written out highest score first, each with
-  its full description (markdown or raw HTML depending on the board)
+  its full description (markdown)
 * output file data/<YYYY-MM-DD>.txt (single day) or
   data/<start>-<end>.txt (week) is overwritten on every run
 """
@@ -27,12 +31,14 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import closing
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
 
 import typer
+from markdownify import MarkdownConverter
 
 from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
 from pipeline.db import HttpCacheRepository, ensure_db
@@ -41,6 +47,12 @@ from pipeline.jobboards import BOARDS, JobBoard, JobOffer
 from pipeline.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
+
+# Description normalizer — ATX (#) headings and no escaping of literal
+# * and _, because the output txt is read as text, not re-rendered.
+DESCRIPTION_MARKDOWN = MarkdownConverter(
+    heading_style="ATX", escape_asterisks=False, escape_underscores=False
+)
 
 app = typer.Typer(help="Scrape IT job offers from Polish job boards.", no_args_is_help=True)
 
@@ -113,6 +125,15 @@ def ensure_key_and_increment(stats: dict[str, int], key: str) -> int:
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
 
+def clean_description(description: str) -> str:
+    """Markdown form of a raw description. Descriptions are never
+    full pages — wrapping in a div gives the parser one root; raw
+    HTML becomes markdown while markdown passes through (see
+    docs/hosts/ for per-board description composition)."""
+    if not description:
+        return description
+    return DESCRIPTION_MARKDOWN.convert(f"<div>{description}</div>").strip()
+
 async def run_pipeline(start: date, end: date) -> int:
     now = datetime.now(WARSAW)
     period = (
@@ -160,6 +181,17 @@ async def run_pipeline(start: date, end: date) -> int:
         for key, value in board_stats.items():
             stats[key] = stats.get(key, 0) + value
         accepted.extend(board_accepted)
+
+    # Loop 1.5: normalize every accepted description to markdown.
+    # Boards deliver raw HTML, plain text or markdown, so the same pass
+    # converts HTML and passes the rest through — before dedup, so the
+    # kept first-occurrence properties already carry the final form.
+    accepted = [
+        offer
+        if not offer.description
+        else replace(offer, description=clean_description(offer.description))
+        for offer in accepted
+    ]
 
     # Loop 2: deduplicate the accepted offers.
     deduplicated: list[DeduplicatedJobOffer] = []

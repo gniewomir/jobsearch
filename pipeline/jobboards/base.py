@@ -33,8 +33,9 @@ class JobOffer:
     renewed_at: datetime | None = None
     # technology stack, if it can be established - both required and optional technologies
     technology_stack: list[str] = field(default_factory=list)
-    # job description, if it can be established - raw HTML for some hosts
-    # (see docs/hosts/ for per-board extraction and composition), empty when not extracted
+    # job description, if it can be established - raw HTML or markdown
+    # depending on the host (see docs/hosts/ for per-board extraction
+    # and composition), empty when not extracted
     description: str = ""
     score: int = 0
 

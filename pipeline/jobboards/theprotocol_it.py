@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+from html import escape
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
@@ -345,11 +346,15 @@ class TheProtocolIt(JobBoard):
         the rendered page) and each section is headed by its per-offer
         title (titles are localized by the offer's language and
         employer-customized; sections are identified by sectionType,
-        never by matching title strings). `technologies` (technology_stack),
-        recruitment-stages and about-us-gallery are skipped. Falls back
-        to the flat textSections composition when the render model is
-        absent or unparseable (jsonSections arrives as stringified JSON
-        split into single characters)."""
+        never by matching title strings). Titles are emitted as HTML
+        <h2>/<h3> tags and content is HTML-escaped, so the consumer's
+        markdownify pass renders them as markdown headings — the flat
+        plain-text composition lost section separation there.
+        `technologies` (technology_stack), recruitment-stages and
+        about-us-gallery are skipped. Falls back to the flat
+        textSections composition when the render model is absent or
+        unparseable (jsonSections arrives as stringified JSON split
+        into single characters)."""
         try:
             sections = json.loads("".join(detail.get("jsonSections") or []))
         except (TypeError, ValueError):
@@ -361,22 +366,23 @@ class TheProtocolIt(JobBoard):
             for section in detail.get("textSections") or []
         }
 
-        def block(section: dict) -> str:
-            """Title + own content + subsection blocks of one section,
+        def block(section: dict, depth: int = 0) -> str:
+            """Heading + own content + subsection blocks of one section,
             '' when nothing renderable survived (gallery-only, ...)."""
             pieces: list[str] = []
             title = (section.get("title") or "").strip()
             if title:
-                pieces.append(title)
+                tag = f"h{min(depth + 2, 6)}"
+                pieces.append(f"<{tag}>{escape(title)}</{tag}>")
             text = render_section_model(section.get("model") or {})
             if not text:
                 text = plain_by_type.get(section.get("sectionType") or "", "")
             if text:
-                pieces.append(text)
+                pieces.append(escape(text))
             for sub in section.get("subSections") or []:
                 if sub.get("sectionType") in _DESC_SKIP_TYPES:
                     continue
-                pieces.append(block(sub))
+                pieces.append(block(sub, depth + 1))
             return "\n".join(pieces)
 
         included = [
@@ -415,5 +421,7 @@ class TheProtocolIt(JobBoard):
             elements = section.get("elements") or []
             text = "\n".join(element for element in elements if element)
             if text:
-                parts.append(text)
-        return "\n\n".join(parts)
+                # one HTML paragraph per section, so the consumer's
+                # markdown pass keeps sections separated by blank lines
+                parts.append(f"<p>{escape(text)}</p>")
+        return "\n".join(parts)
