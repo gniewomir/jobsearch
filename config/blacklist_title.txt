@@ -3,8 +3,8 @@
 "Data Engineer"
 "Salesforce Developer"
 "Frontend"|"Front End"|"Front-End"
+"React Developer"
 "ServiceNow"
-Angular
 "Java Engineer"
 Kotlin
 Haskell
@@ -48,4 +48,6 @@ Data
 "Infrastructure Engineer"
 "Integration Engineer"
 Designer
+"Senior Angular"
+"Angular Developer"
 Marketing

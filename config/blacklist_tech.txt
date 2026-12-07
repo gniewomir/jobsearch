@@ -62,6 +62,8 @@ PySpark
 Spark
 "Apache Spark"
 Hadoop
+"Data science"
+"Machine Learning"
 
 "Electrical Engineering"
 "Hardware Testing"
@@ -69,3 +71,9 @@ Hadoop
 Prince2
 
 Perl
+Go
+
+SAP
+
+"Google Tag Manager"
+Apex

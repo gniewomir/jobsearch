@@ -1,21 +1,17 @@
 Angular
 Vue.js
-Python
-PHP
 Laravel
 Django
 NoSQL|Mongo|MongoDB
-Kubernetes|K8s
-Azure
 Frontend|"Front End"|"Front-End"
 Fullstack|"Full Stack"|"Full-Stack"
 "Google Cloud Platform"|GCP
 "Senior Python"
-Jira|Confluence
 Jenkins
 ExtJS
 jQuery
-Specialist
 LangChain
 LangGraph
 RAG
+Bootstrap
+MySQL

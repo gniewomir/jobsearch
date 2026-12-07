@@ -24,8 +24,6 @@ city: Kraków
 technologies:
   - JavaScript
   - TypeScript
-  - PHP
-  - Python
 
 # Canonical seniority vocabulary:
 #   junior | mid | senior | lead | manager | head | executive
@@ -35,8 +33,8 @@ technologies:
 #   senior    includes expert-level offers
 #   executive includes c_level offers
 # Boards expose subsets of the ladder; values a board cannot express
-# are dropped from that board's queries (with a warning) and still
-# enforced by the post-scrape filter.
+# are dropped from that board's queries (with a warning) 
+# but still can be enforced by the post-scrape filter.
 seniority:
   - mid
   - senior
