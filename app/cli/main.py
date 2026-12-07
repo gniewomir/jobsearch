@@ -23,7 +23,7 @@ All decisions live here (boards only supply data, newest first):
 * deduplicated offers are scored by vote_up/vote_down keyword lines
   (app/cli/scoring) and written out highest score first, each with
   its full description (markdown)
-* every scored offer is stored in the database (app/cli/db): new rows
+* every scored offer is stored in the database (app/db): new rows
   enter as status 'found', re-encountered offers refresh their scrape
   data but keep their user-curated status (shortlisted/rejected)
 * output file data/<YYYY-MM-DD>.txt (single day) or
@@ -43,8 +43,8 @@ from zoneinfo import ZoneInfo
 import typer
 from markdownify import MarkdownConverter
 
-from app.cli.dedup import DeduplicatedJobOffer, OfferDeduplicator
-from app.cli.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
+from app.cli.dedup import DeduplicatedJobOffer, OfferDeduplicator, slugify
+from app.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
 from app.cli.filter import (
     BlacklistCompany,
     BlacklistTech,
@@ -120,6 +120,29 @@ def cache_clear_command() -> None:
 
 def log_message(message: str) -> None:
     print(f"[main] {message}", flush=True)
+
+
+def offer_record(offer: DeduplicatedJobOffer) -> OfferRecord:
+    """A deduplicated offer as a fresh database record ('found').
+
+    Lives here, not on OfferRecord: app/db imports nothing from its
+    consumers, so pipeline DTO → record conversion is the consumer's
+    job (ADR 0003).
+    """
+    return OfferRecord(
+        company_slug=slugify(offer.company_name),
+        position_slug=slugify(offer.position_name),
+        job_id=offer.job_id,
+        jobboard_name=offer.jobboard_name,
+        position_name=offer.position_name,
+        company_name=offer.company_name,
+        urls=list(offer.urls),
+        published_at=offer.published_at,
+        renewed_at=offer.renewed_at,
+        technology_stack=list(offer.technology_stack),
+        description=offer.description,
+        score=offer.score,
+    )
 
 async def run_pipeline(start: date, end: date) -> int:
     now = datetime.now(WARSAW)
@@ -215,7 +238,7 @@ async def run_pipeline(start: date, end: date) -> int:
     with closing(ensure_db()) as conn:
         offer_repository = OfferRepository(conn)
         for scored in scored_offers:
-            offer_repository.upsert(OfferRecord.from_deduplicated(scored))
+            offer_repository.upsert(offer_record(scored))
     log_message(f"stored {len(scored_offers)} offers in the database")
 
     return 0

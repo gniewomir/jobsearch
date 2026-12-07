@@ -1,13 +1,17 @@
 """Job offers — raw SQL, no ORM.
 
-OfferRecord is the database DTO: a DeduplicatedJobOffer plus the
-status field ('found', 'shortlisted', 'rejected') and the slug
-identity under which it is stored. Identity is the dedup identity —
-(company_slug, position_slug) — so the same job posted across boards
-is one row and its status survives re-encounters: upserts refresh
-scrape data (score, description, dates, urls, ...) but never touch
-status or first_seen_at; a re-scraped shortlisted offer stays
-shortlisted, only brand-new rows enter as 'found'.
+OfferRecord is the database DTO: the stored fields of a deduplicated
+offer plus the status field ('found', 'shortlisted', 'rejected') and
+the slug identity under which it is stored. Identity is the dedup
+identity — (company_slug, position_slug) — so the same job posted
+across boards is one row and its status survives re-encounters:
+upserts refresh scrape data (score, description, dates, urls, ...)
+but never touch status or first_seen_at; a re-scraped shortlisted
+offer stays shortlisted, only brand-new rows enter as 'found'.
+
+Converting a pipeline DTO (DeduplicatedJobOffer) into a record is the
+consumer's job — this package imports nothing from its consumers
+(ADR 0003).
 """
 from __future__ import annotations
 
@@ -18,8 +22,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Iterator
-
-from app.cli.dedup import DeduplicatedJobOffer, slugify
 
 
 class OfferStatus(StrEnum):
@@ -34,10 +36,10 @@ class OfferStatus(StrEnum):
 class OfferRecord:
     """One deduplicated offer as stored in the offers table.
 
-    Built from a DeduplicatedJobOffer via from_deduplicated(); rows
-    read back from the database carry their id. status is the DTO's
-    one field with no pipeline counterpart — the pipeline only ever
-    sees fresh offers, so from_deduplicated() defaults it to 'found'.
+    Rows read back from the database carry their id. status is the
+    DTO's one field with no pipeline counterpart — the pipeline only
+    ever sees fresh offers, so records built by the consumer's
+    conversion keep the 'found' default.
     """
 
     company_slug: str
@@ -61,24 +63,6 @@ class OfferRecord:
     status: OfferStatus = OfferStatus.FOUND
     # row id once read back from the database, None for records not yet stored
     id: int | None = None
-
-    @classmethod
-    def from_deduplicated(cls, offer: DeduplicatedJobOffer) -> OfferRecord:
-        """A deduplicated offer as a fresh database record ('found')."""
-        return cls(
-            company_slug=slugify(offer.company_name),
-            position_slug=slugify(offer.position_name),
-            job_id=offer.job_id,
-            jobboard_name=offer.jobboard_name,
-            position_name=offer.position_name,
-            company_name=offer.company_name,
-            urls=list(offer.urls),
-            published_at=offer.published_at,
-            renewed_at=offer.renewed_at,
-            technology_stack=list(offer.technology_stack),
-            description=offer.description,
-            score=offer.score,
-        )
 
 
 class OfferRepository:

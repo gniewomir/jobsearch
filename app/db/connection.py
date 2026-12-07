@@ -9,9 +9,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from app.cli.db.migrations import apply_migrations
+from app.db.migrations import apply_migrations
 
-DB_PATH = Path(__file__).resolve().parents[3] / "data" / "jobsearch.db"
+DB_PATH = Path(__file__).resolve().parents[2] / "data" / "jobsearch.db"
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:

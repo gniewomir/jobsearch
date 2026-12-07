@@ -1,9 +1,9 @@
--- Job offers (see app/cli/db/repositories/offers.py).
+-- Job offers (see app/db/repositories/offers.py).
 -- Identity is the dedup identity — (company_slug, position_slug),
--- app/cli/dedup's slugified company + position — so the same job posted
--- across boards is one row, and its status survives re-encounters:
--- upserts refresh scrape data but never touch status; a re-scraped
--- shortlisted offer stays shortlisted.
+-- the slugified company + position (app/cli/dedup's slugify) — so the
+-- same job posted across boards is one row, and its status survives
+-- re-encounters: upserts refresh scrape data but never touch status; a
+-- re-scraped shortlisted offer stays shortlisted.
 CREATE TABLE IF NOT EXISTS offers (
     id INTEGER PRIMARY KEY,
     company_slug TEXT NOT NULL,          -- slugify(company_name), the dedup identity half

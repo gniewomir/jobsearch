@@ -18,10 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from app.cli.db import HttpCacheRepository
+from app.db import HttpCacheRepository, ensure_db
 
 DEFAULT_TTL = 14 * 24 * 3600.0  # seconds — offer details: two weeks
 LISTINGS_TTL = 3600.0  # seconds — listings: one hour
@@ -33,13 +31,10 @@ _repository: HttpCacheRepository | None = None
 def repo() -> HttpCacheRepository:
     """Lazily open the cache db — created and migrated on first use.
 
-    app.cli.db is imported here, not at module level: the db package
-    imports the domain packages (dedup for offer identity), the boards
-    import this module, so a top-level import would cycle."""
+    The repository is created lazily, not the import: the database
+    is only opened once a cache read/write actually happens."""
     global _repository
     if _repository is None:
-        from app.cli.db import HttpCacheRepository, ensure_db
-
         _repository = HttpCacheRepository(ensure_db())
     return _repository
 
