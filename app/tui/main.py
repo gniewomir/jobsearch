@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import webbrowser
 from contextlib import closing
+from datetime import datetime
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -39,6 +40,10 @@ class JobSearchTui(App[None]):
     #detail {
         height: 1fr;
         padding: 0 1;
+    }
+    MarkdownH1 {
+        content-align: left middle;
+        text-style: bold;
     }
     """
 
@@ -118,14 +123,42 @@ def _offer_markdown(offer: OfferRecord, cursor: int, total: int) -> str:
     # shown only when the offer fails the current keyword files — the
     # 'all' view is where such offers remain visible (see app/db)
     fails = "" if offer.passes_filters else " · fails current keyword filters"
+    # position uppercased for scannability, company name left as the
+    # board spelled it
+    title = f"{offer.position_name.upper()} — {offer.company_name}"
     return (
-        f"# {offer.position_name} — {offer.company_name}\n\n"
+        f"# {title}\n\n"
         f"**[{offer.status.value}]** {cursor + 1}/{total} · score {offer.score}"
-        f"{fails} · {offer.jobboard_name}\n\n"
+        f"{fails} · {offer.jobboard_name} · "
+        f"published {_age(offer.published_at)} · renewed {_age(offer.renewed_at)}"
+        "\n\n"
         f"## urls\n\n{urls}\n\n"
         f"## stack\n\n{stack}\n\n"
         f"## description\n\n{description}\n"
     )
+
+
+def _age(moment: datetime | None) -> str:
+    """Age of a stored moment as e.g. '3d 4h ago', 'unknown' if absent.
+
+    Computed at render time, so it stays fresh as the user browses.
+    Board timestamps may be naive or tz-aware — `now` is taken in the
+    moment's own tzinfo so the subtraction always pairs like with like.
+    Clamped at zero so a clock skew or future-dated post never shows
+    a negative age.
+    """
+    if moment is None:
+        return "unknown"
+    seconds = max(0, (datetime.now(moment.tzinfo) - moment).total_seconds())
+    days, remainder = divmod(int(seconds), 86_400)
+    hours, remainder = divmod(remainder, 3_600)
+    minutes = remainder // 60
+    if days:
+        return f"{days}d {hours}h ago"
+    if hours:
+        return f"{hours}h {minutes}m ago"
+    return f"{minutes}m ago"
+
 
 
 def main() -> None:
