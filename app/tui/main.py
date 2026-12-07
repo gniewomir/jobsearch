@@ -109,20 +109,32 @@ class JobSearchTui(App[None]):
 
     def _render(self) -> None:
         state = self._state
-        census = state.census
-        self.query_one("#census", Static).update(
-            f"found: {census[OfferStatus.FOUND]} │ "
-            f"shortlisted: {census[OfferStatus.SHORTLISTED]} │ "
-            f"applied: {census[OfferStatus.APPLIED]} │ "
-            f"rejected: {census[OfferStatus.REJECTED]}"
-            f"      filter: {state.filter_label}"
-        )
+        self.query_one("#census", Static).update(_census_line(state))
         markdown = self.query_one(Markdown)
         offer = state.current
         if offer is None:
             markdown.update(f"*no offers with status '{state.filter_label}'*")
         else:
             markdown.update(_offer_markdown(offer, state.cursor, len(state.offers)))
+
+
+def _census_line(state: BrowseState) -> str:
+    """Header line: census segments with the active filter's segment inverted.
+
+    Rich markup in the Static widget — the segment for the active
+    status (or the 'filter' label when unfiltered) renders reversed so
+    the browse target is visible at a glance.
+    """
+    segments = []
+    for status in OfferStatus:
+        segment = f"{status.value}: {state.census[status]}"
+        if state.filter is status:
+            segment = f"[reverse]{segment}[/reverse]"
+        segments.append(segment)
+    filter_segment = f"filter: {state.filter_label}"
+    if state.filter is None:
+        filter_segment = f"[reverse]{filter_segment}[/reverse]"
+    return " │ ".join(segments) + f" │ {filter_segment}"
 
 
 def _offer_markdown(offer: OfferRecord, cursor: int, total: int) -> str:
