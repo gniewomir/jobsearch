@@ -57,6 +57,9 @@ Result:
 Requires Python >= 3.14 and uv.
 
 ```bash
+# copy example config and adjust to your liking
+cp -n config/example/* config/
+
 # scrape offers from the configured period, then review them in the TUI
 ./run.sh
 
