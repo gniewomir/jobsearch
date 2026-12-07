@@ -113,11 +113,3 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 | `whitelist.txt`         | skips offers unless title, company or any tech contains an whitelisted entry |
 | `vote_up.txt`           | each matching line adds +1 to the offer's score                              |
 | `vote_down.txt`         | each matching line adds -1 to the offer's score                              |
-
-## Output
-
-None — offers live in `data/jobsearch.db` and the TUI (`./run.sh tui`)
-is the only view: score-sorted browsing, shortlisting, applying and
-rejecting.
-Scores are recomputed for every stored offer after each scraping run,
-so keyword file changes apply retroactively.
