@@ -53,6 +53,8 @@ class JobSearchTui(App[None]):
         Binding("a", "set_applied", "apply"),
         Binding("r", "set_rejected", "reject"),
         Binding("n", "next_offer", "next"),
+        Binding("p", "previous_offer", "prev"),
+        Binding("u", "undo", "undo"),
         Binding("t", "cycle_filter", "filter"),
         Binding("q", "quit", "quit"),
     ]
@@ -88,6 +90,14 @@ class JobSearchTui(App[None]):
 
     def action_next_offer(self) -> None:
         self._state.next_offer()
+        self._render()
+
+    def action_previous_offer(self) -> None:
+        self._state.previous_offer()
+        self._render()
+
+    def action_undo(self) -> None:
+        self._state.undo()
         self._render()
 
     def action_cycle_filter(self) -> None:
