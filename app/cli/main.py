@@ -248,6 +248,32 @@ def recompute_callables(
 
     return score, passes
 
+def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
+    effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
+    if effective_at is None:
+        raise ValueError(f"Offer {offer.url} has no published or renewed date")
+    effective_day = effective_at.astimezone(WARSAW).date()
+    return effective_day < start or effective_day > end
+
+async def scrape_and_ingest_board(board_cls: type[JobBoard]) -> int:
+    """Scrape one board: filter, normalize, upsert each accepted
+    offer immediately. Returns how many offers were ingested.
+    Concurrent boards share the repository; sqlite3 is
+    serialized on this single thread (ADR 0001)."""
+    board = board_cls()
+    ingested = 0
+
+    async for offer in board.offers():
+        if is_outside_target_period(offer, start, end):
+            continue
+        if any(not spec.is_satisfied_by(offer) for spec in specs):
+            continue
+        offer_repository.upsert(
+            offer_record(with_markdown_description(offer))
+        )
+        ingested += 1
+    log.log(f"[{board.name}] done — ingested {ingested}")
+    return ingested
 
 async def run_pipeline(start: date, end: date) -> int:
     # Keyword specs are re-appliable to stored offers (base.py
@@ -268,34 +294,6 @@ async def run_pipeline(start: date, end: date) -> int:
     # timeout make the two coexist on one thread.
     with closing(ensure_db()) as conn:
         offer_repository = OfferRepository(conn)
-
-        async def scrape_and_ingest_board(board_cls: type[JobBoard]) -> int:
-            """Scrape one board: filter, normalize, upsert each accepted
-            offer immediately. Returns how many offers were ingested.
-            Concurrent boards share the repository; sqlite3 is
-            serialized on this single thread (ADR 0001)."""
-            board = board_cls()
-            ingested = 0
-
-            def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
-                effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
-                if effective_at is None:
-                    raise ValueError(f"Offer {offer.url} has no published or renewed date")
-                effective_day = effective_at.astimezone(WARSAW).date()
-                return effective_day < start or effective_day > end
-
-            async for offer in board.offers():
-                if is_outside_target_period(offer, start, end):
-                    continue
-                if any(not spec.is_satisfied_by(offer) for spec in specs):
-                    continue
-                offer_repository.upsert(
-                    offer_record(with_markdown_description(offer))
-                )
-                ingested += 1
-            log.log(f"[{board.name}] done — ingested {ingested}")
-            return ingested
-
         # scrape, filter, normalize and upsert — all boards
         # concurrently on one thread (asyncio, docs/adr/0001). A
         # board exception fails the whole gather; offers already

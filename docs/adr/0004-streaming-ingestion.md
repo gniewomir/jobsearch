@@ -5,10 +5,7 @@
 - the pipeline upserts each accepted offer the moment it arrives (period
   and keyword gates, then markdownify, then `OfferRepository.upsert`),
   with no materialized accepted list and no in-memory grouping stage
-- deduplication is solely the database's `UNIQUE (company_slug,
-  position_slug)` upsert; `slugify` (the identity form stored as those
-  columns) lives in `app/cli/main.py` next to the `OfferRecord`
-  conversion that uses it
+- deduplication is db `UNIQUE (company_slug, position_slug)` upsert; 
 - scrape data on conflict uses most-recent-encounter wins (within a run
   and across runs); urls still accumulate via `INSERT OR IGNORE`
 - a board crash fails the whole run (`asyncio.gather`); every offer
