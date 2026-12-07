@@ -61,6 +61,7 @@ from app.cli.filter import (
 from app.cli.jobboards import BOARDS, JobBoard, JobOffer
 from app.cli.jobboards.http import aclose as aclose_http_clients
 from app.cli.jobboards.queries import get as get_search_config
+from app.log import get_logger
 from app.cli.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -72,6 +73,8 @@ DESCRIPTION_MARKDOWN = MarkdownConverter(
 )
 
 app = typer.Typer(help="Scrape IT job offers from Polish job boards.", no_args_is_help=True)
+
+log = get_logger("main")
 
 
 @app.callback()
@@ -98,10 +101,7 @@ def cache_clear_command() -> None:
     """Delete all cached HTTP responses."""
     with closing(ensure_db()) as conn:
         removed = HttpCacheRepository(conn).clear()
-    print(f"[db] removed {removed} cached http responses", flush=True)
-
-def log_message(message: str) -> None:
-    print(f"[main] {message}", flush=True)
+    log.log(f"removed {removed} cached http responses")
 
 
 def offer_record(offer: DeduplicatedJobOffer) -> OfferRecord:
@@ -160,7 +160,7 @@ async def run_pipeline(start: date, end: date) -> int:
             if any(not spec.is_satisfied_by(offer) for spec in specs):
                 continue
             board_accepted.append(offer)
-        log_message(f"[{board.name}] done")
+        log.log(f"[{board.name}] done")
         return board_accepted
 
     # scrape and filter — all boards concurrently on one thread
@@ -207,7 +207,7 @@ async def run_pipeline(start: date, end: date) -> int:
         offer_repository = OfferRepository(conn)
         for offer in deduplicated:
             offer_repository.upsert(offer_record(offer))
-        log_message(f"stored {len(deduplicated)} offers in the database")
+        log.log(f"stored {len(deduplicated)} offers in the database")
 
         # Re-score and re-filter every offer in the database with the
         # current keyword files — not just this run's — so config
@@ -224,7 +224,7 @@ async def run_pipeline(start: date, end: date) -> int:
             for offer in offer_repository.list()
             if offer.id is not None
         )
-    log_message("re-scored and re-filtered all offers in the database")
+    log.log("re-scored and re-filtered all offers in the database")
 
     return 0
 

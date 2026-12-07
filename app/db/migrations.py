@@ -9,11 +9,21 @@ committed together or not at all).
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from pathlib import Path
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+# app/db stays consumer-free (ADR 0003) and is also run by the TUI,
+# so it deliberately uses plain stdlib logging and NOT the shared
+# app/log package: calling get_logger there would attach the
+# console handler and garble the Textual screen on TUI runs. Here,
+# app/log (imported by the CLI) installs the root handler and
+# renders these lines as '[db] applied migration ...'; without it
+# (TUI runs) they stay silent.
+logger = logging.getLogger("db")
 
 
 def _discover() -> list[tuple[int, str, Path]]:
@@ -54,4 +64,4 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
             f"VALUES ({version}, '{name}', {time.time()});\n"
             "COMMIT;"
         )
-        print(f"[db] applied migration {version:03d}_{name}", flush=True)
+        logger.info(f"applied migration {version:03d}_{name}")

@@ -13,12 +13,11 @@ import re
 from dataclasses import dataclass, field
 
 from . import http
+from app.log import get_logger
+
+log = get_logger("vocab")
 
 # -- helpers --------------------------------------------------------------
-
-def _warn(host: str, message: str) -> None:
-    print(f"[vocab] [{host}] {message}", flush=True)
-
 
 def _fold(value: str) -> str:
     """Case- and whitespace-folded key for dictionary lookups."""
@@ -89,7 +88,7 @@ async def _theprotocol() -> BoardVocab:
         vocab.cities = {_fold("kraków"): "krakow", _fold("krakow"): "krakow"}
         vocab.loaded = True
     except Exception as exc:  # noqa: BLE001 — warn + proceed
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
     return vocab
 
 
@@ -154,7 +153,7 @@ async def _justjoin() -> BoardVocab:
         vocab.cities = {}  # accent-tolerant; pass canonical name through
         vocab.loaded = True
     except Exception as exc:  # noqa: BLE001
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
         # Hardcoded fallback for the common techs (no TypeScript).
         vocab.technologies = {
             _fold("javascript"): "javascript",
@@ -257,9 +256,9 @@ async def _pracuj() -> BoardVocab:
         vocab.cities = {}  # pass display name through
         vocab.loaded = True
         if not tech_ids:
-            _warn(vocab.host, "itTechnologies dictionary empty; tech id resolution unavailable")
+            log.warn(f"[{vocab.host}] itTechnologies dictionary empty; tech id resolution unavailable")
     except Exception as exc:  # noqa: BLE001
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
         # Hardcoded fallback from the previous search.txt itth ids.
         vocab.tech_ids = {
             _fold("javascript"): "33",
@@ -325,7 +324,7 @@ async def _nofluffjobs() -> BoardVocab:
         vocab.cities = cities
         vocab.loaded = True
     except Exception as exc:  # noqa: BLE001
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
         vocab.technologies = {
             _fold(n): n for n in ("JavaScript", "TypeScript", "PHP", "Python")
         }
@@ -383,7 +382,7 @@ async def _eldorado() -> BoardVocab:
         vocab.cities = cities
         vocab.loaded = True
     except Exception as exc:  # noqa: BLE001
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
         vocab.technologies = {
             _fold(n): n for n in ("JavaScript", "TypeScript", "PHP", "Python")
         }
@@ -413,7 +412,7 @@ async def _solid() -> BoardVocab:
         vocab.cities = cities
         vocab.loaded = True
     except Exception as exc:  # noqa: BLE001
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
         vocab.technologies = {
             _fold(n): n for n in ("JavaScript", "TypeScript", "PHP", "Python")
         }
@@ -452,7 +451,7 @@ async def _bulldog() -> BoardVocab:
         vocab.technologies = {}  # pass through; 0-result signals bad skills
         vocab.loaded = True
     except Exception as exc:  # noqa: BLE001
-        _warn(vocab.host, f"vocabulary fetch failed ({exc}); proceeding unvalidated")
+        log.warn(f"[{vocab.host}] vocabulary fetch failed ({exc}); proceeding unvalidated")
         vocab.cities = {
             _fold("kraków"): "Kraków",
             _fold("krakow"): "Kraków",
@@ -491,4 +490,4 @@ async def for_host(host: str) -> BoardVocab:
 
 def warn_skip(host: str, kind: str, value: str) -> None:
     """Loud skip — a config value this board cannot express."""
-    _warn(host, f"skipping {kind} {value!r} (unmappable on this board)")
+    log.warn(f"[{host}] skipping {kind} {value!r} (unmappable on this board)")

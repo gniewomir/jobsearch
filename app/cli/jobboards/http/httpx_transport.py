@@ -24,7 +24,7 @@ import json
 import httpx
 
 from .cache import DEFAULT_TTL, key_for, load, store
-from .common import USER_AGENT, log_response
+from .common import USER_AGENT, log, log_response
 from .retry import RETRIES, retry_delay
 from .throttle import host_of, throttle_host
 
@@ -104,7 +104,7 @@ async def _request(
             )
         except httpx.TransportError as exc:
             # network-level failure (timeout, DNS, ...) — no status code
-            print(f"[http] ERR {method} {url} -> {exc}", flush=True)
+            log.error(f"ERR {method} {url} -> {exc}")
             raise
         if resp.status_code in (429, 503) and attempt < RETRIES:
             log_response(method, url, resp.status_code, resp.content)
