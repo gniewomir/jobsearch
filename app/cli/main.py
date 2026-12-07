@@ -8,7 +8,8 @@ The target period is the last depth_days days ending today
 effective date — renewed_at if present, else published_at — falls
 within that period (Europe/Warsaw timezone) are considered.
 
-All decisions live here (boards only supply data, newest first):
+All decisions live here (boards only supply data, newest first).
+Offers are streamed into the database as they arrive (ADR 0004):
 
 * an offer published or renewed outside the target period is skipped
 * an offer must satisfy every keyword spec (app/cli/filter), or it is
@@ -16,17 +17,25 @@ All decisions live here (boards only supply data, newest first):
 * every accepted offer's description is normalized to markdown — run
   through markdownify wrapped in a div (descriptions arrive as raw
   HTML or markdown, never full pages; ATX headings, no escaping of
-  literal * and _)
-* accepted offers are deduplicated by (slugified company, position)
-  identity — each set keeps the first occurrence's properties and lists
-  every unique url the job was encountered under
-* every offer is stored in the database (app/db): new rows enter as
-  status 'found', re-encountered offers refresh their scrape data but
-  keep their user-curated status (shortlisted/applied/rejected)
+  literal * and _) — then the offer is upserted immediately
+* deduplication is the database's UNIQUE (company_slug, position_slug)
+  upsert (slugify below is the identity form): new rows enter as status
+  'found'; re-encounters refresh scrape data (most recent encounter
+  wins) but keep their user-curated status
+  (shortlisted/applied/rejected); urls accumulate via INSERT OR IGNORE
+* a board crash fails the whole run, but every offer already upserted
+  stays committed — a rerun resumes via upserts and the HTTP cache
 * after the run, every offer in the database — not just this run's —
   is re-scored with the current vote_up/vote_down keyword lines
   (app/cli/scoring), so rule changes propagate to earlier offers; the
-  TUI (app/tui) over the database is the only view, nothing is
+  re-score and the re-filter below run inside one atomic UPDATE
+  whose per-row work is SQL-registered callables (ADR 0005), so no
+  stored offer is materialized in Python and memory stays O(1) per
+  offer in flight, like the scrape itself (ADR 0004) — the pass
+  lives in the scrape's finally, so even a crashed run leaves
+  everything committed so far re-scored (on the crash path a pass
+  failure is logged, not raised: it would mask the board failure);
+  the TUI (app/tui) over the database is the only view, nothing is
   written to files
 * every stored offer is also re-filtered with the current keyword
   files (blacklist_title/blacklist_company/blacklist_tech/whitelist)
@@ -40,21 +49,24 @@ All decisions live here (boards only supply data, newest first):
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+import unicodedata
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from itertools import chain
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 import typer
 from markdownify import MarkdownConverter
 
-from app.cli.dedup import DeduplicatedJobOffer, OfferDeduplicator, slugify
 from app.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
 from app.cli.filter import (
     BlacklistCompany,
     BlacklistTech,
     BlacklistTitle,
+    KeywordSpec,
     Seniority,
     Whitelist,
 )
@@ -65,6 +77,11 @@ from app.log import get_logger
 from app.cli.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
+
+# ł/Ł are the only Polish letters NFKD cannot decompose, so they need an
+# explicit map; the rest (ą, ę, ś, ...) lose their combining marks below.
+_TRANSLIT = str.maketrans("Łł", "Ll")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
 # Description normalizer — ATX (#) headings and no escaping of literal
 # * and _, because the output txt is read as text, not re-rendered.
@@ -104,12 +121,27 @@ def cache_clear_command() -> None:
     log.log(f"removed {removed} cached http responses")
 
 
-def offer_record(offer: DeduplicatedJobOffer) -> OfferRecord:
-    """A deduplicated offer as a fresh database record ('found').
+def slugify(text: str) -> str:
+    """Trimmed, ASCII-normalized identity form of `text`.
+
+    Transliterates Polish diacritics (plus anything NFKD-decomposable,
+    e.g. ü -> u), case-folds, and collapses each run of non-alphanumerics
+    into one hyphen: "Zühlke Sp. z o.o." -> "zuhlke-sp-z-o-o". Stored as
+    company_slug / position_slug — the UNIQUE upsert identity.
+    """
+    decomposed = unicodedata.normalize("NFKD", text.strip().translate(_TRANSLIT))
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return _NON_ALNUM.sub("-", ascii_only.casefold()).strip("-")
+
+
+def offer_record(offer: JobOffer) -> OfferRecord:
+    """A scraped offer as a fresh database record ('found').
 
     Lives here, not on OfferRecord: app/db imports nothing from its
     consumers, so pipeline DTO → record conversion is the consumer's
-    job (ADR 0003).
+    job (ADR 0003). Dedup is the database upsert on
+    (company_slug, position_slug); urls starts as this encounter's
+    single url and accumulates across encounters via INSERT OR IGNORE.
     """
     return OfferRecord(
         company_slug=slugify(offer.company_name),
@@ -118,13 +150,104 @@ def offer_record(offer: DeduplicatedJobOffer) -> OfferRecord:
         jobboard_name=offer.jobboard_name,
         position_name=offer.position_name,
         company_name=offer.company_name,
-        urls=list(offer.urls),
+        urls=[offer.url],
         published_at=offer.published_at,
         renewed_at=offer.renewed_at,
         technology_stack=list(offer.technology_stack),
         description=offer.description,
         score=offer.score,
     )
+
+
+def with_markdown_description(offer: JobOffer) -> JobOffer:
+    """Normalize the offer's description to markdown, if any.
+
+    Boards deliver raw HTML, plain text or markdown; the converter
+    wraps the body in a div so fragments parse cleanly.
+    """
+
+    def clean_description(description: str) -> str:
+        if not description:
+            return description
+        return DESCRIPTION_MARKDOWN.convert(f"<div>{description}</div>").strip()
+
+    if not offer.description:
+        return offer
+    return replace(offer, description=clean_description(offer.description))
+
+
+@dataclass(frozen=True)
+class _StoredOfferText:
+    """A stored offer reduced to the text and date fields scoring and
+    keyword filtering read — satisfies Scorable (app/cli/scoring) and
+    TextualOffer (app/cli/filter) structurally, so the pass's
+    SQL-registered callables can reuse both without app/db ever
+    importing them (ADR 0003)."""
+
+    position_name: str
+    company_name: str
+    technology_stack: list[str]
+    description: str
+    published_at: datetime | None
+    renewed_at: datetime | None
+
+
+def _stored_datetime(value: str | None) -> datetime | None:
+    """Parse the ISO text datetimes are stored as (None stays None)."""
+    return datetime.fromisoformat(value) if value else None
+
+
+def recompute_callables(
+    score_calculator: ScoreCalculator, keyword_specs: list[KeywordSpec]
+) -> tuple[
+    Callable[[str, str, str, str, str | None, str | None], int],
+    Callable[[str, str, str], int],
+]:
+    """(score, passes) callables for OfferRepository.recompute_derived_data.
+
+    Both adapt the raw stored columns SQLite hands them into
+    _StoredOfferText and apply the same rules the scrape-time gates
+    do. `passes` receives only the three text fields keyword matching
+    is defined over (TextualOffer) — its description and dates are
+    dummies the specs never read. The factory exists so the pass in
+    run_pipeline and any verification build the identical pair; a
+    callable raising inside SQLite aborts the whole pass.
+    """
+
+    def score(
+        position_name: str,
+        company_name: str,
+        technology_stack_json: str,
+        description: str,
+        published_at: str | None,
+        renewed_at: str | None,
+    ) -> int:
+        return score_calculator.score(
+            _StoredOfferText(
+                position_name=position_name,
+                company_name=company_name,
+                technology_stack=json.loads(technology_stack_json),
+                description=description,
+                published_at=_stored_datetime(published_at),
+                renewed_at=_stored_datetime(renewed_at),
+            )
+        )
+
+    def passes(
+        position_name: str, company_name: str, technology_stack_json: str
+    ) -> int:
+        offer = _StoredOfferText(
+            position_name=position_name,
+            company_name=company_name,
+            technology_stack=json.loads(technology_stack_json),
+            description="",
+            published_at=None,
+            renewed_at=None,
+        )
+        return int(all(spec.is_satisfied_by(offer) for spec in keyword_specs))
+
+    return score, passes
+
 
 async def run_pipeline(start: date, end: date) -> int:
     # Keyword specs are re-appliable to stored offers (base.py
@@ -138,94 +261,88 @@ async def run_pipeline(start: date, end: date) -> int:
         Whitelist(),
     ]
     specs = [*keyword_specs, Seniority()]
-    deduplicator = OfferDeduplicator()
 
-    async def scrape_board(board_cls: type[JobBoard]) -> list[JobOffer]:
-        """Scrape one board to completion: filter and return accepted
-        offers — within-board order is preserved; concurrent boards
-        never touch shared state."""
-        board = board_cls()
-        board_accepted: list[JobOffer] = []
-
-        def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
-            effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
-            if effective_at is None:
-                raise ValueError(f"Offer {offer.url} has no published or renewed date")
-            effective_day = effective_at.astimezone(WARSAW).date()
-            return effective_day < start or effective_day > end
-
-        async for offer in board.offers():
-            if is_outside_target_period(offer, start, end):
-                continue
-            if any(not spec.is_satisfied_by(offer) for spec in specs):
-                continue
-            board_accepted.append(offer)
-        log.log(f"[{board.name}] done")
-        return board_accepted
-
-    # scrape and filter — all boards concurrently on one thread
-    # (asyncio, docs/adr/0001), then merged in BOARDS order so that
-    # downstream dedup/storage stay deterministic.
-    try:
-        accepted: list[JobOffer] = list(
-            chain.from_iterable(
-                await asyncio.gather(
-                    *(scrape_board(board_cls) for board_cls in BOARDS)
-                )
-            )
-        )
-    finally:
-        # Close the pooled per-host HTTP clients (app/cli/jobboards/
-        # http): one long-lived client per host, kept alive across the
-        # run so the TCP/TLS handshake is paid once per host instead
-        # of once per request.
-        await aclose_http_clients()
-
-    def with_markdown_description(offer: JobOffer) -> JobOffer:
-
-        def clean_description(description: str) -> str:
-            if not description:
-                return description
-            return DESCRIPTION_MARKDOWN.convert(f"<div>{description}</div>").strip()
-
-        if not offer.description:
-            return offer
-        return replace(offer, description=clean_description(offer.description))
-
-    # normalize descriptions to markdown.
-    # Boards deliver raw HTML, plain text or markdown
-    accepted = [with_markdown_description(offer) for offer in accepted]
-
-    # deduplicate the accepted offers.
-    deduplicated: list[DeduplicatedJobOffer] = list(deduplicator.deduplicate(accepted))
-
-    # store every offer in the database (data/jobsearch.db):
-    # new rows enter as 'found'; a re-encountered offer refreshes its
-    # scrape data but keeps its user-curated status (shortlisted/
-    # applied/rejected survive re-scrapes).
+    # Ingestion connection spans the whole run (ADR 0004): each
+    # accepted offer is upserted as it arrives so a crash keeps
+    # partials. The HTTP cache holds its own connection; WAL + busy
+    # timeout make the two coexist on one thread.
     with closing(ensure_db()) as conn:
         offer_repository = OfferRepository(conn)
-        for offer in deduplicated:
-            offer_repository.upsert(offer_record(offer))
-        log.log(f"stored {len(deduplicated)} offers in the database")
 
-        # Re-score and re-filter every offer in the database with the
-        # current keyword files — not just this run's — so config
-        # changes propagate to offers scraped by earlier runs; both
-        # verdicts are computed on one read of the stored offers and
-        # persisted together.
-        score_calculator = ScoreCalculator()
-        offer_repository.set_derived_data(
-            (
-                offer.id,
-                score_calculator.score(offer),
-                all(spec.is_satisfied_by(offer) for spec in keyword_specs),
+        async def scrape_and_ingest_board(board_cls: type[JobBoard]) -> int:
+            """Scrape one board: filter, normalize, upsert each accepted
+            offer immediately. Returns how many offers were ingested.
+            Concurrent boards share the repository; sqlite3 is
+            serialized on this single thread (ADR 0001)."""
+            board = board_cls()
+            ingested = 0
+
+            def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
+                effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
+                if effective_at is None:
+                    raise ValueError(f"Offer {offer.url} has no published or renewed date")
+                effective_day = effective_at.astimezone(WARSAW).date()
+                return effective_day < start or effective_day > end
+
+            async for offer in board.offers():
+                if is_outside_target_period(offer, start, end):
+                    continue
+                if any(not spec.is_satisfied_by(offer) for spec in specs):
+                    continue
+                offer_repository.upsert(
+                    offer_record(with_markdown_description(offer))
+                )
+                ingested += 1
+            log.log(f"[{board.name}] done — ingested {ingested}")
+            return ingested
+
+        # scrape, filter, normalize and upsert — all boards
+        # concurrently on one thread (asyncio, docs/adr/0001). A
+        # board exception fails the whole gather; offers already
+        # committed stay in the database.
+        scraped = False
+        try:
+            counts = await asyncio.gather(
+                *(scrape_and_ingest_board(board_cls) for board_cls in BOARDS)
             )
-            for offer in offer_repository.list()
-            if offer.id is not None
-        )
-    log.log("re-scored and re-filtered all offers in the database")
+            log.log(f"ingested {sum(counts)} offers into the database")
+            scraped = True
+        finally:
+            # Close the pooled per-host HTTP clients (app/cli/jobboards/
+            # http): one long-lived client per host, kept alive across the
+            # run so the TCP/TLS handshake is paid once per host instead
+            # of once per request.
+            await aclose_http_clients()
 
+            # Re-score and re-filter every offer in the database with
+            # the current keyword files — not just this run's — so
+            # config changes propagate to offers scraped by earlier
+            # runs. Lives in the finally on purpose (ADR 0005): even a
+            # crashed run leaves every offer committed so far — this
+            # partial run's included — scored and filtered under the
+            # current rules, completing ADR 0004's crash resilience.
+            # The recompute runs inside one atomic UPDATE: SQLite
+            # scans the rows and calls back into the consumer
+            # callables, so no stored offer is materialized in Python
+            # — memory stays O(1) per offer in flight, like the scrape
+            # itself. A callable that raises aborts the whole pass
+            # with nothing committed; the guard keeps that fail-loud
+            # when scraping succeeded, but only logs on the crash
+            # path — an exception raised in a finally would otherwise
+            # replace (mask) the board failure that caused the crash.
+            try:
+                recompute_score, recompute_passes = recompute_callables(
+                    ScoreCalculator(), keyword_specs
+                )
+                offer_repository.recompute_derived_data(
+                    recompute_score, recompute_passes
+                )
+                log.log("re-scored and re-filtered all offers in the database")
+            except Exception as exc:
+                if scraped:
+                    raise
+                log.error(f"re-score pass failed after crashed scrape: {exc}")
+    
     return 0
 
 

@@ -1,24 +1,29 @@
 """Job offers — raw SQL, no ORM.
 
-OfferRecord is the database DTO: the stored fields of a deduplicated
-offer plus the status field ('found', 'shortlisted', 'applied',
-'rejected') and the slug identity under which it is stored. Identity is the dedup
+OfferRecord is the database DTO: the stored fields of an offer plus
+the status field ('found', 'shortlisted', 'applied', 'rejected') and
+the slug identity under which it is stored. Identity is the dedup
 identity — (company_slug, position_slug) — so the same job posted
 across boards is one row and its status survives re-encounters:
 upserts refresh scrape data (score, description, dates, urls, ...)
-but never touch status or first_seen_at; a re-scraped shortlisted
-offer stays shortlisted, only brand-new rows enter as 'found'.
+with most-recent-encounter wins (ADR 0004) but never touch status or
+first_seen_at; a re-scraped shortlisted offer stays shortlisted, only
+brand-new rows enter as 'found'.
+
+The pipeline streams one JobOffer per upsert as offers arrive
+(ADR 0004); per-record commits are deliberate crash resilience.
+Grouping is this UNIQUE upsert — there is no in-memory deduplicator.
 
 Rows also carry derived data the pipeline recomputes after every run
-(the vote-based score and passes_filters — whether the offer still
-passes the keyword files: blacklists/whitelist). The unvetted 'found'
+in one atomic UPDATE over the whole table (the vote-based score and
+passes_filters — whether the offer still passes the keyword files:
+blacklists/whitelist). The unvetted 'found'
 listing and census only count passing offers, so keyword edits
 propagate to offers from earlier runs; every other view has all
 rows — curated statuses are user decisions, never keyword-hidden.
 
-Converting a pipeline DTO (DeduplicatedJobOffer) into a record is the
-consumer's job — this package imports nothing from its consumers
-(ADR 0003).
+Converting a pipeline DTO (JobOffer) into a record is the consumer's
+job — this package imports nothing from its consumers (ADR 0003).
 """
 from __future__ import annotations
 
@@ -28,7 +33,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Iterable, Iterator
+from typing import Callable, Iterator
 
 
 class OfferStatus(StrEnum):
@@ -42,7 +47,7 @@ class OfferStatus(StrEnum):
 
 @dataclass(frozen=True)
 class OfferRecord:
-    """One deduplicated offer as stored in the offers table.
+    """One offer as stored in the offers table (one row per slug identity).
 
     Rows read back from the database carry their id. status is the
     DTO's one field with no pipeline counterpart — the pipeline only
@@ -85,11 +90,13 @@ class OfferRepository:
     def upsert(self, record: OfferRecord) -> int:
         """Insert the offer, or refresh it on re-encounter; returns its id.
 
-        On conflict the scrape data is refreshed and last_seen_at bumped,
+        On conflict the scrape data is refreshed (most recent encounter
+        wins — within a run and across runs) and last_seen_at bumped,
         but status, first_seen_at and passes_filters keep their stored
         values (the pipeline recomputes the flag for every stored offer
-        after the run). urls accumulate via INSERT OR IGNORE, in
-        first-occurrence-first order per run. New rows take the
+        after the run). urls accumulate via INSERT OR IGNORE, first
+        arrival first. Commits per call — deliberate crash resilience
+        for streaming ingestion (ADR 0004). New rows take the
         passes_filters default of 1 — fresh offers were keyword-vetted
         at scrape time.
         """
@@ -139,20 +146,42 @@ class OfferRepository:
         self._conn.commit()
         return offer_id
 
-    def set_derived_data(self, updates: Iterable[tuple[int, int, bool]]) -> None:
-        """Persist fresh (offer_id, score, passes_keyword_filters) triples
-        in one transaction.
+    def recompute_derived_data(
+        self,
+        score: Callable[..., int],
+        passes: Callable[..., int],
+    ) -> None:
+        """Recompute score and passes_filters for every stored offer in
+        one atomic UPDATE — SQLite drives the table scan and calls the
+        consumer's callables once per row, so no offer is materialized
+        in Python (ADR 0005, extending ADR 0004's O(1)-per-offer
+        invariant to this pass).
 
-        Derived data, same contract for both fields: the rules live
-        with the consumers (ADR 0003) — this only stores what the
-        consumer computed. The pipeline uses it after every scraping
-        run to re-score and re-filter every stored offer, so keyword
-        changes (vote lines, blacklists, whitelist) propagate to
-        offers from earlier runs.
+        The rules live with the consumers (ADR 0003) — this method is
+        only the mechanism and knows nothing about scoring or
+        keywords. Callable contracts (raw stored values, exactly what
+        the UPDATE hands them):
+        * score(position_name, company_name, technology_stack json,
+                description, published_at, renewed_at) -> int
+        * passes(position_name, company_name, technology_stack json) -> int
+
+        One UPDATE is one transaction: either every stored offer gets
+        fresh derived data or none does. A callable that raises aborts
+        the whole pass with nothing committed, surfacing as
+        OperationalError ('user-defined function raised exception').
+        Python's sqlite3 has no function-removal API, so the callables
+        stay registered on this connection — call this on a connection
+        whose remaining lifetime scopes them; the pipeline's
+        run-scoped connection closes right after its pass.
         """
-        self._conn.executemany(
-            "UPDATE offers SET score = ?, passes_filters = ? WHERE id = ?",
-            ((score, int(passes), offer_id) for offer_id, score, passes in updates),
+        self._conn.create_function("recompute_score", 6, score)
+        self._conn.create_function("recompute_passes", 3, passes)
+        self._conn.execute(
+            "UPDATE offers SET"
+            " score = recompute_score(position_name, company_name,"
+            "  technology_stack, description, published_at, renewed_at),"
+            " passes_filters = recompute_passes(position_name, company_name,"
+            "  technology_stack)"
         )
         self._conn.commit()
 
