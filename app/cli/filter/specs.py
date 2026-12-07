@@ -6,8 +6,14 @@ scope follows each file's context:
     * *_company → company_name
     * *_tech, whitelist → position_name + company_name + every technology
 
+The keyword specs run over any TextualOffer (base.py) — scrape-time
+JobOffers in the pipeline and stored OfferRecords in the pipeline's
+retroactive re-filter of the database.
+
 Seniority is the exception: it reads the canonical seniority list from
-config/queries.yaml (ADR 0002), not a keyword txt file.
+config/queries.yaml (ADR 0002), not a keyword txt file, and needs
+offer.seniority — a field only JobOffer carries — so it is not a
+KeywordSpec and stays scrape-time-only (seniority is not persisted).
 
 Score-affecting vote_up.txt/vote_down.txt are out of scope for now.
 """
@@ -19,7 +25,7 @@ from typing import Iterable
 
 from app.cli.jobboards import JobOffer
 
-from .base import KeywordSpec, offer_texts
+from .base import KeywordSpec, TextualOffer, offer_texts
 from .rules import CONFIG_DIR, parse_keyword_file
 
 BLACKLIST_TITLE = CONFIG_DIR / "blacklist_title.txt"
@@ -38,11 +44,11 @@ class _Blacklist(KeywordSpec):
         self.name = self.path.stem  # stats-friendly identifier
         self.rules = parse_keyword_file(self.path)
 
-    def is_satisfied_by(self, offer: JobOffer) -> bool:
+    def is_satisfied_by(self, offer: TextualOffer) -> bool:
         return not any(rule.matches(self._texts(offer)) for rule in self.rules)
 
     @abstractmethod
-    def _texts(self, offer: JobOffer) -> Iterable[str]:
+    def _texts(self, offer: TextualOffer) -> Iterable[str]:
         """The text fields this blacklist scans."""
 
 
@@ -86,15 +92,22 @@ class Whitelist(KeywordSpec):
         self.name = self.path.stem  # stats-friendly identifier
         self.rules = parse_keyword_file(self.path)
 
-    def is_satisfied_by(self, offer: JobOffer) -> bool:
+    def is_satisfied_by(self, offer: TextualOffer) -> bool:
         return any(rule.matches(offer_texts(offer)) for rule in self.rules)
 
 
-class Seniority(KeywordSpec):
+class Seniority:
     """Satisfied when the offer's canonical seniority intersects the
     configured list (ADR 0002). An empty configured list demands
     nothing; an offer with empty seniority is dropped when the list is
-    non-empty (deterministic filtering of unknown levels)."""
+    non-empty (deterministic filtering of unknown levels).
+
+    Not a KeywordSpec: it reads queries.yaml rather than a keyword
+    file and needs offer.seniority — a field only JobOffer carries —
+    so it stays typed on JobOffer and takes no part in the
+    retroactive re-filter of stored offers (which have no seniority
+    persisted).
+    """
 
     def __init__(self, allowed: Iterable[str] | None = None) -> None:
         from app.cli.jobboards.queries import get

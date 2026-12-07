@@ -3,6 +3,12 @@
 Owns the active filter, the score-sorted offer list, and the cursor.
 All OfferRepository calls go through here — the Textual layer
 (app/tui/main.py) must not touch the repository. No Textual imports.
+
+The 'found' listing and census count only offers that still pass the
+current keyword filters (offers.passes_filters, refreshed by the
+pipeline after every scrape) — the repository decides, this state
+only navigates its results. Curated statuses and the 'all' view show
+every row.
 """
 from __future__ import annotations
 

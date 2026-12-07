@@ -28,6 +28,14 @@ All decisions live here (boards only supply data, newest first):
   (app/cli/scoring), so rule changes propagate to earlier offers; the
   TUI (app/tui) over the database is the only view, nothing is
   written to files
+* every stored offer is also re-filtered with the current keyword
+  files (blacklist_title/blacklist_company/blacklist_tech/whitelist)
+  in the same pass, the verdict stored as offers.passes_filters: the
+  TUI's unvetted 'found' view and census hide non-passing offers
+  (curated statuses are user decisions and are never keyword-hidden),
+  so keyword edits propagate to earlier offers just like score
+  changes do — seniority is scrape-time-only (not persisted, no
+  re-filter)
 """
 from __future__ import annotations
 
@@ -118,13 +126,17 @@ def offer_record(offer: DeduplicatedJobOffer) -> OfferRecord:
     )
 
 async def run_pipeline(start: date, end: date) -> int:
-    specs = [
+    # Keyword specs are re-appliable to stored offers (base.py
+    # TextualOffer) — the re-filter below needs that. Seniority is
+    # scrape-time-only (offer.seniority is not persisted), so it never
+    # takes part in it.
+    keyword_specs = [
         BlacklistTitle(),
         BlacklistCompany(),
         BlacklistTech(),
         Whitelist(),
-        Seniority(),
     ]
+    specs = [*keyword_specs, Seniority()]
     deduplicator = OfferDeduplicator()
 
     async def scrape_board(board_cls: type[JobBoard]) -> list[JobOffer]:
@@ -187,16 +199,22 @@ async def run_pipeline(start: date, end: date) -> int:
             offer_repository.upsert(offer_record(offer))
         log_message(f"stored {len(deduplicated)} offers in the database")
 
-        # re-score every offer in the database with the current
-        # vote_up/vote_down rules — not just this run's — so keyword
-        # changes propagate to offers scraped by earlier runs.
+        # Re-score and re-filter every offer in the database with the
+        # current keyword files — not just this run's — so config
+        # changes propagate to offers scraped by earlier runs; both
+        # verdicts are computed on one read of the stored offers and
+        # persisted together.
         score_calculator = ScoreCalculator()
-        offer_repository.set_scores(
-            (offer.id, score_calculator.score(offer))
+        offer_repository.set_derived_data(
+            (
+                offer.id,
+                score_calculator.score(offer),
+                all(spec.is_satisfied_by(offer) for spec in keyword_specs),
+            )
             for offer in offer_repository.list()
             if offer.id is not None
         )
-    log_message("re-scored all offers in the database")
+    log_message("re-scored and re-filtered all offers in the database")
 
     return 0
 

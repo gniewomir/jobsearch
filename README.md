@@ -4,7 +4,7 @@ Scrapes IT job offers from Polish job boards (theprotocol.it, justjoin.it, it.pr
 
 ## Example
 
-Example configuration for a senior focusing on TypeScript ecosystem, with PHP and Python in the crayon box, not much Java experience and deep hatred for Django. 
+Configuration for a senior focusing on TypeScript ecosystem with PHP and Python in the crayon box, but no meaningful Java experience and deep hatred for Django on top. 
 
 config/queries.yaml
 
@@ -113,3 +113,13 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 | `whitelist.txt`         | skips offers unless title, company or any tech contains an whitelisted entry |
 | `vote_up.txt`           | each matching line adds +1 to the offer's score                              |
 | `vote_down.txt`         | each matching line adds -1 to the offer's score                              |
+
+Blacklists and whitelist apply twice. Fresh offers must pass them at scrape
+time, and after every run the pipeline re-checks every stored offer — the
+verdict is stored as a `passes_filters` flag, exactly how scores are
+recomputed. The TUI hides non-passing offers from the unvetted `found` view
+and census, so editing the files also cleans up offers stored by earlier
+runs. Curated statuses (`shortlisted`, `applied`, `rejected`) are your
+explicit decisions and are never keyword-hidden — non-passing offers stay
+visible under `all`, marked as failing the current filters. Seniority is
+not re-checked (it is resolved per board at scrape time and not stored).

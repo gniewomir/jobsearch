@@ -3,6 +3,12 @@
 Rendering and keybindings only — browse logic lives in
 app/tui/state.py (BrowseState). Launch via jobsearch-tui or
 `./run.sh tui`.
+
+The repository hides offers that fail the current keyword filters
+from the unvetted 'found' listing and census (offers.passes_filters,
+recomputed by the pipeline after every scrape); curated statuses and
+the 'all' view show every row — non-passing offers carry a
+'fails current keyword filters' marker there.
 """
 from __future__ import annotations
 
@@ -109,10 +115,13 @@ def _offer_markdown(offer: OfferRecord, cursor: int, total: int) -> str:
     urls = "\n".join(f"- <{url}>" for url in offer.urls) or "- *(none)*"
     stack = ", ".join(offer.technology_stack) or "*(none)*"
     description = offer.description.strip() or "*(no description)*"
+    # shown only when the offer fails the current keyword files — the
+    # 'all' view is where such offers remain visible (see app/db)
+    fails = "" if offer.passes_filters else " · fails current keyword filters"
     return (
         f"# {offer.position_name} — {offer.company_name}\n\n"
         f"**[{offer.status.value}]** {cursor + 1}/{total} · score {offer.score}"
-        f" · {offer.jobboard_name}\n\n"
+        f"{fails} · {offer.jobboard_name}\n\n"
         f"## urls\n\n{urls}\n\n"
         f"## stack\n\n{stack}\n\n"
         f"## description\n\n{description}\n"
