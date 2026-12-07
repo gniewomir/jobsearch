@@ -7,11 +7,13 @@ dependencies = [
     "httpx>=0.28.0",
     "markdownify>=1.2.4",
     "pyyaml>=6.0",
+    "textual>=1.0,<7",
     "typer>=0.29.3",
 ]
 
 [project.scripts]
 jobsearch = "app.cli.main:app"
+jobsearch-tui = "app.tui.main:main"
 
 [build-system]
 requires = ["hatchling"]

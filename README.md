@@ -18,6 +18,9 @@ Requires Python >= 3.14 and uv.
 
 # scrape a specific day
 ./run.sh pipeline 2026-12-04
+
+# shortlist or reject found ofers in terminal based ui
+./run.sh tui
 ```
 
 Only offers whose publication/renewal date falls within the target day are

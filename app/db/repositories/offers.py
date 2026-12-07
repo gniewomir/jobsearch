@@ -143,6 +143,15 @@ class OfferRepository:
         rows = self._conn.execute(query, (status.value,) if status else ())
         return [_record(row, self._urls(row[0])) for row in rows]
 
+    def count_by_status(self) -> dict[OfferStatus, int]:
+        """Offer count per status; statuses with no rows count as 0."""
+        counts = dict.fromkeys(OfferStatus, 0)
+        for status, count in self._conn.execute(
+            "SELECT status, COUNT(*) FROM offers GROUP BY status"
+        ):
+            counts[OfferStatus(status)] = count
+        return counts
+
     def _urls(self, offer_id: int) -> Iterator[str]:
         return (
             url
