@@ -64,7 +64,7 @@ Django
 ```
 
 Result: 
-![TUI](docs/screenshots/tui.png)
+![TUI](docs/screenshots/tui.gif)
 
 ## How to run
 
