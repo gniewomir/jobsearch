@@ -93,6 +93,8 @@ class Whitelist(KeywordSpec):
         self.rules = parse_keyword_file(self.path)
 
     def is_satisfied_by(self, offer: TextualOffer) -> bool:
+        if not self.rules:
+            return True  # an empty whitelist demands nothing
         return any(rule.matches(offer_texts(offer)) for rule in self.rules)
 
 
