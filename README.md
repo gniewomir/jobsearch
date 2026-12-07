@@ -39,6 +39,8 @@ config/vote_up.txt
 Nest.js|NestJS|"Nest JS"
 # all of
 PHP;Symfony
+# just one
+PHP
 Python
 ```
 
