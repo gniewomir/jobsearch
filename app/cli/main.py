@@ -22,7 +22,7 @@ All decisions live here (boards only supply data, newest first):
   every unique url the job was encountered under
 * every offer is stored in the database (app/db): new rows enter as
   status 'found', re-encountered offers refresh their scrape data but
-  keep their user-curated status (shortlisted/rejected)
+  keep their user-curated status (shortlisted/applied/rejected)
 * after the run, every offer in the database — not just this run's —
   is re-scored with the current vote_up/vote_down keyword lines
   (app/cli/scoring), so rule changes propagate to earlier offers; the
@@ -179,8 +179,8 @@ async def run_pipeline(start: date, end: date) -> int:
 
     # store every offer in the database (data/jobsearch.db):
     # new rows enter as 'found'; a re-encountered offer refreshes its
-    # scrape data but keeps its user-curated status (shortlisted/rejected
-    # survive re-scrapes).
+    # scrape data but keeps its user-curated status (shortlisted/
+    # applied/rejected survive re-scrapes).
     with closing(ensure_db()) as conn:
         offer_repository = OfferRepository(conn)
         for offer in deduplicated:

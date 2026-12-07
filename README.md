@@ -18,7 +18,7 @@ Requires Python >= 3.14 and uv.
 # scrape only
 ./run.sh pipeline
 
-# shortlist or reject found ofers in terminal based ui
+# shortlist, apply or reject found ofers in terminal based ui
 ./run.sh tui
 ```
 
@@ -75,6 +75,7 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 ## Output
 
 None — offers live in `data/jobsearch.db` and the TUI (`./run.sh tui`)
-is the only view: score-sorted browsing, shortlisting and rejecting.
+is the only view: score-sorted browsing, shortlisting, applying and
+rejecting.
 Scores are recomputed for every stored offer after each scraping run,
 so keyword file changes apply retroactively.

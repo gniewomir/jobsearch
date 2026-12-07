@@ -2,7 +2,7 @@
 
 The database file is data/jobsearch.db (gitignored). It holds the
 HTTP response cache and job offers; offer rows carry a user-curated
-status ('found', 'shortlisted', 'rejected') that re-scrapes never
+status ('found', 'shortlisted', 'applied', 'rejected') that re-scrapes never
 overwrite. ensure_db() is the single entry point: it opens the
 database, creating and migrating it if needed. Schema access goes
 through repositories in app/db/repositories/.

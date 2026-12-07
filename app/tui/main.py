@@ -39,6 +39,7 @@ class JobSearchTui(App[None]):
     BINDINGS = [
         Binding("f", "set_found", "found"),
         Binding("s", "set_shortlisted", "shortlist"),
+        Binding("a", "set_applied", "apply"),
         Binding("r", "set_rejected", "reject"),
         Binding("n", "next_offer", "next"),
         Binding("t", "cycle_filter", "filter"),
@@ -66,6 +67,10 @@ class JobSearchTui(App[None]):
         self._state.set_status(OfferStatus.SHORTLISTED)
         self._render()
 
+    def action_set_applied(self) -> None:
+        self._state.set_status(OfferStatus.APPLIED)
+        self._render()
+
     def action_set_rejected(self) -> None:
         self._state.set_status(OfferStatus.REJECTED)
         self._render()
@@ -87,6 +92,7 @@ class JobSearchTui(App[None]):
         self.query_one("#census", Static).update(
             f"found: {census[OfferStatus.FOUND]} │ "
             f"shortlisted: {census[OfferStatus.SHORTLISTED]} │ "
+            f"applied: {census[OfferStatus.APPLIED]} │ "
             f"rejected: {census[OfferStatus.REJECTED]}"
             f"      filter: {state.filter_label}"
         )

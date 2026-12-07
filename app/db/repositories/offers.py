@@ -1,8 +1,8 @@
 """Job offers — raw SQL, no ORM.
 
 OfferRecord is the database DTO: the stored fields of a deduplicated
-offer plus the status field ('found', 'shortlisted', 'rejected') and
-the slug identity under which it is stored. Identity is the dedup
+offer plus the status field ('found', 'shortlisted', 'applied',
+'rejected') and the slug identity under which it is stored. Identity is the dedup
 identity — (company_slug, position_slug) — so the same job posted
 across boards is one row and its status survives re-encounters:
 upserts refresh scrape data (score, description, dates, urls, ...)
@@ -29,6 +29,7 @@ class OfferStatus(StrEnum):
 
     FOUND = "found"
     SHORTLISTED = "shortlisted"
+    APPLIED = "applied"
     REJECTED = "rejected"
 
 

@@ -12,6 +12,7 @@ from app.db import OfferRecord, OfferRepository, OfferStatus
 FILTERS: tuple[OfferStatus | None, ...] = (
     OfferStatus.FOUND,
     OfferStatus.SHORTLISTED,
+    OfferStatus.APPLIED,
     OfferStatus.REJECTED,
     None,
 )
