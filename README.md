@@ -14,7 +14,7 @@ seniority:
   - senior
 ```
 
-![TUI](docs/screenshots/tui.svg)
+![TUI](docs/screenshots/tui.png)
 
 ## How to run
 
