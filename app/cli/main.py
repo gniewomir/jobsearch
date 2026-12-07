@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consumer: scrape offers published in a given period from all job boards into a txt file.
+"""Consumer: scrape offers published in a given period from all job boards into the database.
 
 Usage: run.sh pipeline [DATE]   (default: today, Europe/Warsaw)
 
@@ -20,14 +20,14 @@ All decisions live here (boards only supply data, newest first):
 * accepted offers are deduplicated by (slugified company, position)
   identity — each set keeps the first occurrence's properties and lists
   every unique url the job was encountered under
-* deduplicated offers are scored by vote_up/vote_down keyword lines
-  (app/cli/scoring) and written out highest score first, each with
-  its full description (markdown)
-* every scored offer is stored in the database (app/db): new rows
-  enter as status 'found', re-encountered offers refresh their scrape
-  data but keep their user-curated status (shortlisted/rejected)
-* output file data/<YYYY-MM-DD>.txt (single day) or
-  data/<start>-<end>.txt (week) is overwritten on every run
+* every offer is stored in the database (app/db): new rows enter as
+  status 'found', re-encountered offers refresh their scrape data but
+  keep their user-curated status (shortlisted/rejected)
+* after the run, every offer in the database — not just this run's —
+  is re-scored with the current vote_up/vote_down keyword lines
+  (app/cli/scoring), so rule changes propagate to earlier offers; the
+  TUI (app/tui) over the database is the only view, nothing is
+  written to files
 """
 from __future__ import annotations
 
@@ -36,7 +36,6 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from itertools import chain
-from pathlib import Path
 from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
 
@@ -81,7 +80,7 @@ def pipeline_command(
         ),
     ] = None,
 ) -> None:
-    """Scrape offers from the target period into data/ (overwrites the output file)."""
+    """Scrape offers from the target period into the database."""
 
     def today() -> date:
         """Today's date in Europe/Warsaw."""
@@ -145,11 +144,6 @@ def offer_record(offer: DeduplicatedJobOffer) -> OfferRecord:
     )
 
 async def run_pipeline(start: date, end: date) -> int:
-    now = datetime.now(WARSAW)
-    period = (
-        f"{start.isoformat()}" if start == end else f"{start.isoformat()}-{end.isoformat()}"
-    )
-    output_path = Path(f"data/{period}.txt")
     specs = [
         BlacklistTitle(),
         BlacklistCompany(),
@@ -158,7 +152,6 @@ async def run_pipeline(start: date, end: date) -> int:
         Seniority(),
     ]
     deduplicator = OfferDeduplicator()
-    score_calculator = ScoreCalculator()
 
     async def scrape_board(board_cls: type[JobBoard]) -> list[JobOffer]:
         """Scrape one board to completion: filter and return accepted
@@ -185,7 +178,7 @@ async def run_pipeline(start: date, end: date) -> int:
 
     # scrape and filter — all boards concurrently on one thread
     # (asyncio, docs/adr/0001), then merged in BOARDS order so that
-    # downstream dedup/output stay deterministic.
+    # downstream dedup/storage stay deterministic.
     accepted: list[JobOffer] = list(
         chain.from_iterable(
             await asyncio.gather(*(scrape_board(board_cls) for board_cls in BOARDS))
@@ -210,36 +203,26 @@ async def run_pipeline(start: date, end: date) -> int:
     # deduplicate the accepted offers.
     deduplicated: list[DeduplicatedJobOffer] = list(deduplicator.deduplicate(accepted))
 
-    # score the deduplicated offers, best first.
-    scored_offers: list[DeduplicatedJobOffer] = list(
-        score_calculator.sort_by_score(deduplicated)
-    )
-
-    # write the scored offers out, best first.
-    with output_path.open("w", encoding="utf-8") as out:
-        out.write(
-            f"# found {len(scored_offers)} job offers (published between {period}, Europe/Warsaw)"
-            f" scraped on {now:%Y-%m-%d}\n\n"
-        )
-        for scored in scored_offers:
-            out.write(f"# {scored.position_name} — {scored.company_name} - {scored.published_at}/{scored.renewed_at} - score {scored.score}\n")
-            for url in scored.urls:
-                out.write(f"# {url}\n")
-            out.write(f"# {', '.join(scored.technology_stack)}\n")
-            # if scored.description:
-            #     out.write(f"\n{scored.description}\n")
-            out.write("\n\n")
-    log_message(f"written {len(deduplicated)} offers to {output_path}")
-
-    # store every scored offer in the database (data/jobsearch.db):
+    # store every offer in the database (data/jobsearch.db):
     # new rows enter as 'found'; a re-encountered offer refreshes its
     # scrape data but keeps its user-curated status (shortlisted/rejected
     # survive re-scrapes).
     with closing(ensure_db()) as conn:
         offer_repository = OfferRepository(conn)
-        for scored in scored_offers:
-            offer_repository.upsert(offer_record(scored))
-    log_message(f"stored {len(scored_offers)} offers in the database")
+        for offer in deduplicated:
+            offer_repository.upsert(offer_record(offer))
+        log_message(f"stored {len(deduplicated)} offers in the database")
+
+        # re-score every offer in the database with the current
+        # vote_up/vote_down rules — not just this run's — so keyword
+        # changes propagate to offers scraped by earlier runs.
+        score_calculator = ScoreCalculator()
+        offer_repository.set_scores(
+            (offer.id, score_calculator.score(offer))
+            for offer in offer_repository.list()
+            if offer.id is not None
+        )
+    log_message("re-scored all offers in the database")
 
     return 0
 

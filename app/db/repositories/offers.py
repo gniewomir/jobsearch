@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Iterator
+from typing import Iterable, Iterator
 
 
 class OfferStatus(StrEnum):
@@ -122,6 +122,19 @@ class OfferRepository:
             )
         self._conn.commit()
         return offer_id
+
+    def set_scores(self, scores: Iterable[tuple[int, int]]) -> None:
+        """Persist fresh (offer_id, score) pairs in one transaction.
+
+        Scoring rules live with the consumers (ADR 0003) — this only
+        stores what the consumer computed; the pipeline uses it to
+        re-score every stored offer after a scraping run.
+        """
+        self._conn.executemany(
+            "UPDATE offers SET score = ? WHERE id = ?",
+            ((score, offer_id) for offer_id, score in scores),
+        )
+        self._conn.commit()
 
     def set_status(self, offer_id: int, status: OfferStatus) -> None:
         """Move an offer along its lifecycle (user-curated state)."""

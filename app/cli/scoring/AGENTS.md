@@ -1,9 +1,13 @@
 Scoring package exposes the offer score calculator
 
-It takes a generator of DeduplicatedJobOffers and lazily yields every one of them
-highest score first; each yielded offer carries its computed score in the `score` field
+It scores stored offers — anything Scorable-shaped (position name, company name, technology
+stack, description; OfferRecord satisfies this) — against the keyword config: +1 per vote_up.txt
+line matching the offer, -1 per vote_down.txt line (a line counts once regardless of how many of
+its values appear)
 
-Score is the sum of keyword-config line matches: +1 per vote_up.txt line matching the
-offer, -1 per vote_down.txt line (a line counts once regardless of how many of its values appear)
+After every scraping run the pipeline re-scores all offers in the database with the current
+rules, so keyword changes propagate to offers from earlier runs
 
-No offer is dropped and scores can be zero or negative; ties keep input order (stable sort)
+Best-first ordering happens in SQL (ORDER BY score DESC) when offers are listed, not here
+
+No offer is dropped and scores can be zero or negative

@@ -3,7 +3,9 @@
 Scrapes IT job offers published on a given day from Polish job boards
 (theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl,
 solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates,
-scores, and writes the results to `data/<YYYY-MM-DD>.txt` (best score first).
+and stores them in a SQLite database. After each run, every stored offer is
+re-scored with the current keyword rules — the TUI over the database is the
+only view.
 
 ## How to run
 
@@ -24,7 +26,7 @@ Requires Python >= 3.14 and uv.
 ```
 
 Only offers whose publication/renewal date falls within the target day are
-kept. The output file `data/<YYYY-MM-DD>.txt` is overwritten on every run.
+kept.
 
 ## Storage
 
@@ -75,5 +77,7 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 
 ## Output
 
-`data/<YYYY-MM-DD>.txt` — one block per accepted, deduplicated offer
-(company + position, URLs, tech stack, score), sorted highest score first.
+None — offers live in `data/jobsearch.db` and the TUI (`./run.sh tui`)
+is the only view: score-sorted browsing, shortlisting and rejecting.
+Scores are recomputed for every stored offer after each scraping run,
+so keyword file changes apply retroactively.
