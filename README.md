@@ -21,20 +21,22 @@ seniority:
 config/blacklist_title.txt
 
 ```
-# blacklist frontend roles
+# blacklist frontend roles in job title
 "Frontend"|"Front End"|"Front-End"
 ```
 
 config/blacklist_tech.txt
 
 ```
-# blacklist java ecosystem
+# blacklist java ecosystem in extracted tech stack
 Java|Kotlin|Scala|"Spring Boot"|Spring|Maven|JUnit|Eclipse
 ```
 
 config/vote_up.txt
 
 ```
+# all extracted data for a job offer
+#
 # any of 
 Nest.js|NestJS|"Nest JS"
 # all of
@@ -47,6 +49,8 @@ Python
 config/vote_down.txt
 
 ```
+# all extracted data for a job offer
+#
 # to much magic 
 Django
 ```
@@ -70,15 +74,8 @@ cp -n config/example/* config/
 
 # shortlist, apply or reject found ofers in terminal based ui
 ./run.sh tui
-```
 
-## Storage
-
-HTTP responses are cached in `data/jobsearch.db` (SQLite, gitignored) so
-repeat runs don't re-fetch unchanged pages. The database is created and
-migrated automatically on first use. To wipe the cache:
-
-```bash
+# clear http responses cache
 ./run.sh cache-clear
 ```
 
@@ -118,13 +115,3 @@ Syntax shared by all keyword files (`#` comments and blank lines ignored):
 | `whitelist.txt`         | skips offers unless title, company or any tech contains an whitelisted entry |
 | `vote_up.txt`           | each matching line adds +1 to the offer's score                              |
 | `vote_down.txt`         | each matching line adds -1 to the offer's score                              |
-
-Blacklists and whitelist apply twice. Fresh offers must pass them at scrape
-time, and after every run the pipeline re-checks every stored offer — the
-verdict is stored as a `passes_filters` flag, exactly how scores are
-recomputed. The TUI hides non-passing offers from the unvetted `found` view
-and census, so editing the files also cleans up offers stored by earlier
-runs. Curated statuses (`shortlisted`, `applied`, `rejected`) are your
-explicit decisions and are never keyword-hidden — non-passing offers stay
-visible under `all`, marked as failing the current filters. Seniority is
-not re-checked (it is resolved per board at scrape time and not stored).
