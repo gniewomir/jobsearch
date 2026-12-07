@@ -6,6 +6,8 @@ Scrapes IT job offers from Polish job boards (theprotocol.it, justjoin.it, it.pr
 
 Configuration for a senior focusing on TypeScript ecosystem with PHP and Python in the crayon box, but no meaningful Java experience and deep hatred for Django on top. 
 
+If you see something that is a poor fit or number of matching offers is overwhelming just refine blacklist further and re-run tool. New filtering rules will be applied to all not-yet-classified offers.
+
 config/queries.yaml
 
 ```yaml
@@ -16,6 +18,12 @@ technologies:
   - TypeScript
 seniority:
   - senior
+```
+
+config/blacklist_company.txt
+```
+# high employee rotation
+Weyland-Yutani
 ```
 
 config/blacklist_title.txt
@@ -63,7 +71,7 @@ Result:
 Requires Python >= 3.14 and uv.
 
 ```bash
-# copy example config and adjust to your liking
+# copy example config and adjust it to your liking
 cp -n config/example/* config/
 
 # scrape offers from the configured period, then review them in the TUI
