@@ -62,6 +62,7 @@ class JobSearchTui(App[None]):
     def __init__(self, state: BrowseState) -> None:
         super().__init__()
         self._state = state
+        self._rendered_offer_id: int | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(id="census")
@@ -116,6 +117,12 @@ class JobSearchTui(App[None]):
             markdown.update(f"*no offers with status '{state.filter_label}'*")
         else:
             markdown.update(_offer_markdown(offer, state.cursor, len(state.offers)))
+        # The detail scroller keeps its position across content swaps;
+        # a different offer under the cursor starts at the top again.
+        detail = self.query_one("#detail", VerticalScroll)
+        if offer is None or offer.id != self._rendered_offer_id:
+            detail.scroll_home(animate=False)
+        self._rendered_offer_id = offer.id if offer is not None else None
 
 
 def _census_line(state: BrowseState) -> str:
