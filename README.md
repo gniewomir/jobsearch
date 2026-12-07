@@ -1,7 +1,6 @@
 # jobsearch
 
-Scrapes IT job offers from Polish job boards (theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl,  
-solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates, and stores them in a SQLite database. Offers get scored based on keywords and recency so they can be veted fast - without navigating UI of 7 different websites.  
+Scrapes IT job offers from Polish job boards (theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl, solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates, and stores them in a SQLite database. Offers get scored based on keywords and recency so they can be veted fast in terminal - without navigating UI of 7 different websites.  
 
 ## queries.yaml
 
