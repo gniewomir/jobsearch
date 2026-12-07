@@ -255,7 +255,13 @@ def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
     effective_day = effective_at.astimezone(WARSAW).date()
     return effective_day < start or effective_day > end
 
-async def scrape_and_ingest_board(board_cls: type[JobBoard]) -> int:
+async def scrape_and_ingest_board(
+    board_cls: type[JobBoard],
+    start: date,
+    end: date,
+    specs: list[KeywordSpec | Seniority],
+    offer_repository: OfferRepository,
+) -> int:
     """Scrape one board: filter, normalize, upsert each accepted
     offer immediately. Returns how many offers were ingested.
     Concurrent boards share the repository; sqlite3 is
@@ -301,7 +307,12 @@ async def run_pipeline(start: date, end: date) -> int:
         scraped = False
         try:
             counts = await asyncio.gather(
-                *(scrape_and_ingest_board(board_cls) for board_cls in BOARDS)
+                *(
+                    scrape_and_ingest_board(
+                        board_cls, start, end, specs, offer_repository
+                    )
+                    for board_cls in BOARDS
+                )
             )
             log.log(f"ingested {sum(counts)} offers into the database")
             scraped = True
