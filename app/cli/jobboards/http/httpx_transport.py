@@ -1,8 +1,15 @@
 """Plain-httpx transport: stateless requests, no TLS impersonation.
 
-Requests use a fresh short-lived httpx client per call — stateless
-like urllib was (no cookie jar leaking between boards), and
-keep-alive pooling would buy nothing under a 1.3 s per-host throttle.
+One long-lived AsyncClient per host (lazy — see _client_for, closed by
+aclose() at run end): the TCP/TLS handshake is paid once per run per
+host, not once per request. (The 1.3 s per-host throttle serializes a
+host's requests, it doesn't overlap them, so a fresh client per
+request paid the handshake serially every time.) Requests stay
+stateless as before: the clients' cookie jars store nothing and send
+nothing, so no cookie jar leaking between boards. Flows that need
+cookies pass them explicitly via the Cookie header, which wins over
+the jar anyway — http.cookiejar only adds a jar Cookie header to a
+request that has none.
 
 The throttle fires once per call, before the retry loop: a 429/503
 retry waits only the backoff, not another host slot. (The cffi
@@ -11,6 +18,7 @@ transport re-throttles per attempt instead — see there.)
 from __future__ import annotations
 
 import asyncio
+import http.cookiejar
 import json
 
 import httpx
@@ -18,7 +26,55 @@ import httpx
 from .cache import DEFAULT_TTL, key_for, load, store
 from .common import USER_AGENT, log_response
 from .retry import RETRIES, retry_delay
-from .throttle import throttle_host
+from .throttle import host_of, throttle_host
+
+
+class _StatelessCookiePolicy(http.cookiejar.CookiePolicy):
+    """Stores nothing, sends nothing: pooled httpx clients issue the
+    same bytes a fresh client per request would — no cookie jar
+    accumulating between boards (the stateless contract this module
+    has always had)."""
+
+    netscape = True
+    rfc2965 = False
+    hide_cookie2 = True
+
+    def set_ok(self, cookie, request):
+        return False
+
+    def return_ok(self, cookie, request):
+        return False
+
+    def domain_return_ok(self, domain, request):
+        return False
+
+    def path_return_ok(self, path, request):
+        return False
+
+
+# Pooled clients, one per host, created on first request to that host
+# and closed by aclose() at run end.
+_clients: dict[str, httpx.AsyncClient] = {}
+
+
+def _client_for(url: str) -> httpx.AsyncClient:
+    """The pooled client for url's host, created lazily on first use."""
+    host = host_of(url)
+    client = _clients.get(host)
+    if client is None:
+        client = httpx.AsyncClient(follow_redirects=True)
+        client.cookies.jar.set_policy(_StatelessCookiePolicy())
+        _clients[host] = client
+    return client
+
+
+async def aclose() -> None:
+    """Close every pooled client. Call once at run end (main.py),
+    after all requests are done."""
+    clients = list(_clients.values())
+    _clients.clear()
+    for client in clients:
+        await client.aclose()
 
 
 async def _request(
@@ -43,12 +99,9 @@ async def _request(
         hdrs.update(headers)
     for attempt in range(RETRIES + 1):
         try:
-            async with httpx.AsyncClient(
-                timeout=timeout, follow_redirects=True
-            ) as client:
-                resp = await client.request(
-                    method, url, content=body, headers=hdrs
-                )
+            resp = await _client_for(url).request(
+                method, url, content=body, headers=hdrs, timeout=timeout
+            )
         except httpx.TransportError as exc:
             # network-level failure (timeout, DNS, ...) — no status code
             print(f"[http] ERR {method} {url} -> {exc}", flush=True)

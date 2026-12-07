@@ -59,6 +59,7 @@ from app.cli.filter import (
     Whitelist,
 )
 from app.cli.jobboards import BOARDS, JobBoard, JobOffer
+from app.cli.jobboards.http import aclose as aclose_http_clients
 from app.cli.jobboards.queries import get as get_search_config
 from app.cli.scoring import ScoreCalculator
 
@@ -165,11 +166,20 @@ async def run_pipeline(start: date, end: date) -> int:
     # scrape and filter — all boards concurrently on one thread
     # (asyncio, docs/adr/0001), then merged in BOARDS order so that
     # downstream dedup/storage stay deterministic.
-    accepted: list[JobOffer] = list(
-        chain.from_iterable(
-            await asyncio.gather(*(scrape_board(board_cls) for board_cls in BOARDS))
+    try:
+        accepted: list[JobOffer] = list(
+            chain.from_iterable(
+                await asyncio.gather(
+                    *(scrape_board(board_cls) for board_cls in BOARDS)
+                )
+            )
         )
-    )
+    finally:
+        # Close the pooled per-host HTTP clients (app/cli/jobboards/
+        # http): one long-lived client per host, kept alive across the
+        # run so the TCP/TLS handshake is paid once per host instead
+        # of once per request.
+        await aclose_http_clients()
 
     def with_markdown_description(offer: JobOffer) -> JobOffer:
 

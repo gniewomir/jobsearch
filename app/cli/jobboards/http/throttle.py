@@ -6,7 +6,9 @@ concurrent asyncio tasks never pace against one another; traffic to
 one host from several boards is merged: keyed by hostname, not by
 board. Both transports (httpx, curl_cffi) must route through
 `throttle_host` — that is what keeps plain and impersonated requests
-to the same host REQUEST_DELAY apart.
+to the same host REQUEST_DELAY apart. `host_of` is the host key they
+all share, so the transports' per-host client pools pace against the
+same host names the throttle does.
 """
 from __future__ import annotations
 
@@ -15,6 +17,12 @@ import time
 from urllib.parse import urlsplit
 
 REQUEST_DELAY = 1.3  # seconds between consecutive requests to the same host
+
+
+def host_of(url: str) -> str:
+    """Hostname of `url` (the url itself if it parses without one) —
+    the key shared by the throttle and both transports' client pools."""
+    return urlsplit(url).hostname or url
 
 # monotonic time when each host may be hit next. Concurrent tasks
 # *reserve* a slot before sleeping, so overlapping requests to one
@@ -28,7 +36,7 @@ async def throttle_host(url: str) -> None:
     Slot reservation (not a last-request stamp) is what makes this
     safe under concurrency: each awaiting task gets a distinct slot
     REQUEST_DELAY apart even if several wake at once."""
-    key = urlsplit(url).hostname or url
+    key = host_of(url)
     now = time.monotonic()
     slot = max(_next_slot_per_host.get(key, 0.0), now)
     _next_slot_per_host[key] = slot + REQUEST_DELAY

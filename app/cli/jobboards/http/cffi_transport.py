@@ -3,34 +3,48 @@ TLS-fingerprint-gated endpoints (it.pracuj.pl /offer/{id}/composed;
 also the fallback if theprotocol.it trips its transient Cloudflare-1010
 browser-signature ban on detail fetches).
 
+One long-lived AsyncSession per host (lazy — see _session_for, closed
+by aclose() at run end): the handshake is paid once per run per host,
+not once per request. discard_cookies=True keeps the session
+stateless — its cookie jar stays empty, so requests carry exactly the
+headers we pass, the same bytes a fresh session per request would.
+
 The curl_cffi import is lazy (module optional while responses stay
 cached); a cache miss without the module installed must not surface
-as a bare ModuleNotFoundError. Shares the cache and the 429/503 retry
-policy with the httpx transport. Unlike it, the throttle fires inside
-the retry loop: each 429/503 retry attempt re-paces against the host
-slot before hitting it again — deliberately more conservative for
-fingerprint-gated endpoints likelier to be actively watching us.
+as a bare ModuleNotFoundError — _session_for owns that wrapper.
+Shares the cache and the 429/503 retry policy with the httpx
+transport. Unlike it, the throttle fires inside the retry loop: each
+429/503 retry attempt re-paces against the host slot before hitting it
+again — deliberately more conservative for fingerprint-gated endpoints
+likelier to be actively watching us.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+from typing import TYPE_CHECKING
 
 from .cache import DEFAULT_TTL, key_for, load, store
 from .common import USER_AGENT, log_response
 from .retry import RETRIES, RETRY_DELAYS
-from .throttle import throttle_host
+from .throttle import host_of, throttle_host
+
+if TYPE_CHECKING:
+    from curl_cffi.requests import AsyncSession
+
+# Pooled sessions, one per host, created on first request to that host
+# and closed by aclose() at run end.
+_sessions: dict[str, "AsyncSession"] = {}
 
 
-async def _cffi_fetch(
-    url: str, *, headers: dict, timeout: int,
-) -> tuple[int, bytes]:
-    """GET via curl_cffi with Chrome TLS impersonation; returns
-    (status, body) once a 2xx arrives (after the 429/503 retry policy).
+def _session_for(url: str) -> "AsyncSession":
+    """The pooled session for url's host, created lazily on first use.
 
-    The import is lazy (module optional while responses stay cached);
-    a cache miss without the module installed must not surface as a
-    bare ModuleNotFoundError."""
+    The curl_cffi import stays lazy (the module is optional while
+    responses stay cached); a cache miss without it installed surfaces
+    as the readable RuntimeError below, not a bare ModuleNotFoundError.
+    discard_cookies=True keeps requests stateless (see module
+    docstring) while the connection stays alive."""
     try:
         from curl_cffi.requests import AsyncSession
     except ImportError as exc:
@@ -41,13 +55,37 @@ async def _cffi_fetch(
             "pyproject.toml) "
             "or: pip install curl-cffi"
         ) from exc
+    host = host_of(url)
+    session = _sessions.get(host)
+    if session is None:
+        session = AsyncSession(discard_cookies=True)
+        _sessions[host] = session
+    return session
 
+
+async def aclose() -> None:
+    """Close every pooled session. Call once at run end (main.py),
+    after all requests are done."""
+    sessions = list(_sessions.values())
+    _sessions.clear()
+    for session in sessions:
+        await session.close()
+
+
+async def _cffi_fetch(
+    url: str, *, headers: dict, timeout: int,
+) -> tuple[int, bytes]:
+    """GET via curl_cffi with Chrome TLS impersonation; returns
+    (status, body) once a 2xx arrives (after the 429/503 retry policy).
+
+    The curl_cffi import is lazy (module optional while responses stay
+    cached) — _session_for owns the import and its error wrapper."""
+    session = _session_for(url)
     for attempt in range(RETRIES + 1):
         await throttle_host(url)
-        async with AsyncSession() as session:
-            resp = await session.get(
-                url, headers=headers, timeout=timeout, impersonate="chrome"
-            )
+        resp = await session.get(
+            url, headers=headers, timeout=timeout, impersonate="chrome"
+        )
         log_response(
             "GET", url, resp.status_code,
             resp.content if resp.status_code >= 400 else None,
