@@ -4,7 +4,7 @@
 Usage: run.sh pipeline
 
 The target period is the last depth_days days ending today
-(Europe/Warsaw), from config/queries.yaml. Only offers whose
+(Europe/Warsaw), from config/config.yaml. Only offers whose
 effective date — renewed_at if present, else published_at — falls
 within that period (Europe/Warsaw timezone) are considered.
 
@@ -90,7 +90,7 @@ def pipeline_command() -> None:
         """Today's date in Europe/Warsaw."""
         return datetime.now(WARSAW).date()
 
-    # Fail fast on a malformed queries.yaml before any HTTP work.
+    # Fail fast on a malformed config.yaml before any HTTP work.
     config = get_search_config()
     end = today()
     start = end - timedelta(days=config.depth_days - 1)

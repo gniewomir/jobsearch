@@ -8,7 +8,7 @@ Configuration for a senior focusing on TypeScript ecosystem with PHP and Python 
 
 If you see something that is a poor fit or number of matching offers is overwhelming just refine blacklist further and re-run tool. New filtering rules will be applied to all not-yet-classified offers.
 
-config/queries.yaml
+config/config.yaml
 
 ```yaml
 depth_days: 30
@@ -21,6 +21,7 @@ seniority:
 ```
 
 config/blacklist_company.txt
+
 ```
 # high employee rotation
 Weyland-Yutani
@@ -43,7 +44,7 @@ Java|Kotlin|Scala|"Spring Boot"|Spring|Maven|JUnit|Eclipse
 config/vote_up.txt
 
 ```
-# all extracted data for a job offer
+# lookup in all text data for a job offer
 #
 # any of 
 Nest.js|NestJS|"Nest JS"
@@ -57,7 +58,7 @@ Python
 config/vote_down.txt
 
 ```
-# all extracted data for a job offer
+# lookup in all text data for a job offer
 #
 # to much magic 
 Django
@@ -91,7 +92,7 @@ cp -n config/example/* config/
 
 All configuration lives in `config/`.
 
-### `queries.yaml`
+### `config.yaml`
 
 Canonical, board-agnostic search definition (ADR 0002). Each board
 module generates its own API queries from these fields:

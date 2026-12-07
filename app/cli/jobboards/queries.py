@@ -1,4 +1,4 @@
-"""Canonical search config — config/queries.yaml is the single source
+"""Canonical search config — config/config.yaml is the single source
 of truth for what each board scrapes (ADR 0002).
 
 The file is board-agnostic: depth_days, city, technologies, seniority.
@@ -16,7 +16,7 @@ import yaml
 
 from .seniority import CANONICAL
 
-QUERIES_YAML = Path(__file__).resolve().parent.parent.parent.parent / "config" / "queries.yaml"
+CONFIG_YAML = Path(__file__).resolve().parent.parent.parent.parent / "config" / "config.yaml"
 
 _ALLOWED_KEYS = frozenset({"depth_days", "city", "technologies", "seniority"})
 
@@ -34,8 +34,8 @@ class SearchConfig:
 
 
 def load(path: Path | None = None) -> SearchConfig:
-    """Parse and validate config/queries.yaml. Fatal on malformed input."""
-    config_path = path if path is not None else QUERIES_YAML
+    """Parse and validate config/config.yaml. Fatal on malformed input."""
+    config_path = path if path is not None else CONFIG_YAML
     if not config_path.is_file():
         raise FileNotFoundError(f"missing search config: {config_path}")
     try:

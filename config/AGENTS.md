@@ -1,4 +1,4 @@
-# Description correct configuration syntax and intended meaning - not behaviour of consumers 
+# Correct configuration syntax and intended meaning - not behaviour of consumers 
 
 ## blacklist.txt, vote_up.txt, vote_down.txt 
 * lines starting with # are comments and should be ignored 
@@ -23,7 +23,7 @@
 ## vote_down.txt
 * list of keywords that will award job with lower score - sorting it lower
 
-## queries.yaml
+## config.yaml
 * canonical, board-agnostic search definition (ADR 0002)
 * keys (all required except depth_days which defaults to 7):
   * `depth_days` — positive integer; search depth in days

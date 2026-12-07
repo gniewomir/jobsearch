@@ -11,7 +11,7 @@ JobOffers in the pipeline and stored OfferRecords in the pipeline's
 retroactive re-filter of the database.
 
 Seniority is the exception: it reads the canonical seniority list from
-config/queries.yaml (ADR 0002), not a keyword txt file, and needs
+config/config.yaml (ADR 0002), not a keyword txt file, and needs
 offer.seniority — a field only JobOffer carries — so it is not a
 KeywordSpec and stays scrape-time-only (seniority is not persisted).
 
@@ -104,7 +104,7 @@ class Seniority:
     nothing; an offer with empty seniority is dropped when the list is
     non-empty (deterministic filtering of unknown levels).
 
-    Not a KeywordSpec: it reads queries.yaml rather than a keyword
+    Not a KeywordSpec: it reads config.yaml rather than a keyword
     file and needs offer.seniority — a field only JobOffer carries —
     so it stays typed on JobOffer and takes no part in the
     retroactive re-filter of stored offers (which have no seniority
