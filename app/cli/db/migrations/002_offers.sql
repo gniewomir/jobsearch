@@ -1,6 +1,6 @@
--- Job offers (see pipeline/db/repositories/offers.py).
+-- Job offers (see app/cli/db/repositories/offers.py).
 -- Identity is the dedup identity — (company_slug, position_slug),
--- pipeline/dedup's slugified company + position — so the same job posted
+-- app/cli/dedup's slugified company + position — so the same job posted
 -- across boards is one row, and its status survives re-encounters:
 -- upserts refresh scrape data but never touch status; a re-scraped
 -- shortlisted offer stays shortlisted.

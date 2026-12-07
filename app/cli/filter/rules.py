@@ -15,7 +15,7 @@ from typing import Iterable
 
 from .base import contains_keyword
 
-CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
+CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
 
 ANY = "any"  # values joined with '|'
 ALL = "all"  # values joined with ';'

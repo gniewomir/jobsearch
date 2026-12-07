@@ -3,6 +3,5 @@ __pycache__
 data/*.txt
 data/*.db*
 dist/
-.http_cache/
 .idea
 .venv

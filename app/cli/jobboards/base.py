@@ -7,7 +7,7 @@ consumer can scrape all boards as concurrent asyncio tasks on one
 thread (docs/adr/0001).
 
 All consumer-side decisions (freshness rules, early termination, output
-format) live in pipeline/cli.py, not here.
+format) live in app/cli/main.py, not here.
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
--- Initial schema: the HTTP response cache (see pipeline/jobboards/http.py).
+-- Initial schema: the HTTP response cache (see app/cli/jobboards/http.py).
 -- Job offers and application status will arrive in later migrations.
 CREATE TABLE IF NOT EXISTS http_cache (
     key TEXT PRIMARY KEY,          -- sha256("<METHOD> <url>\n" [+ request body]), hex

@@ -353,7 +353,7 @@ f$3 = { "W całości":               {fromOffice:false, hybridWork:false, fullyR
 | `Hybrydowo` / `hybrydowo` / `Praca hybrydowa` | literal list → **Hybrydowo, Możliwa częściowo, Możliwa w całości, Dowolnie** |
 | anything else (e.g. a raw data value) | containment against the offer's own `remotePossible` |
 
-⚠️ **The current pipeline module `pipeline/jobboards/solid_jobs.py` `_REMOTE_URL_TO_API` deviates from this UI truth on all three rows**: it omits `Stacjonarnie lub zdalnie` from `Zdalnie`, omits `Możliwa częściowo` from `Stacjonarnie`, and omits `Możliwa w całości` from `Hybrydowo` (documented here only; code intentionally not touched per instructions).
+⚠️ **The current pipeline module `app/cli/jobboards/solid_jobs.py` `_REMOTE_URL_TO_API` deviates from this UI truth on all three rows**: it omits `Stacjonarnie lub zdalnie` from `Zdalnie`, omits `Możliwa częściowo` from `Stacjonarnie`, and omits `Możliwa w całości` from `Hybrydowo` (documented here only; code intentionally not touched per instructions).
 
 **`cities` specials** (bundle `matchesLocation` ~offset 626612):
 

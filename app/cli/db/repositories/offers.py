@@ -19,7 +19,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Iterator
 
-from pipeline.dedup import DeduplicatedJobOffer, slugify
+from app.cli.dedup import DeduplicatedJobOffer, slugify
 
 
 class OfferStatus(StrEnum):

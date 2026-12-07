@@ -290,7 +290,7 @@ All probed 2026-12-06, response always HTTP 200 unless noted; `totalCount` compa
 | `seniority=trainee,intern,junior,mid,regular,senior,lead,principal,expert,architect,manager,director,head,student` | **cross-dimension re-homing**: echo kept `trainee junior mid senior lead expert head` in seniority and **moved `intern` into `employment`**; `regular/principal/architect/manager/director/student` dropped | rawSearch echo `employment=intern seniority=trainee,junior,mid,senior,lead,expert,head` |
 | `city=atlantis` | **(iii) 0-results, indistinguishable from no-matches**; invalid value **kept in echo** → echo is NOT an oracle for city | totalCount 0 |
 | `city=krakow,atlantis` | **(ii) silent ignore in lists** — totalCount 586 (= krakow only) yet echo keeps both `["krakow","atlantis"]` | echo ≠ applied for city |
-| `foo=bar` (unknown key) | **(ii) keyword fallback, NOT ignore** — echo `keyword: ["keyword=foo=bar"]`, totalCount 17. *This contradicts the docstring claim in `pipeline/jobboards/nofluffjobs_com.py` ("unrecognized keys are silently ignored")* — the current behavior is worse: they filter | |
+| `foo=bar` (unknown key) | **(ii) keyword fallback, NOT ignore** — echo `keyword: ["keyword=foo=bar"]`, totalCount 17. *This contradicts the docstring claim in `app/cli/jobboards/nofluffjobs_com.py` ("unrecognized keys are silently ignored")* — the current behavior is worse: they filter | |
 | `more=health` | keyword fallback despite `more` being a real criteriaSearch key with a published vocabulary | |
 | `jobLanguage=<non-ISO>` | **(i) explicit HTTP 500** (from 2026-12-06 recon, prior section) | the only crashing dimension |
 | `employment=…,zlecenie` | passes through unvalidated, echo keeps everything, no way to tell if it filtered | |
@@ -313,7 +313,7 @@ URL grammar verified live 2026-12-06 — the path is **position-agnostic diction
 
 Locales (robots.txt): `pl, hu, ua, cz, sk, nl, ua-ru` — only `/pl` is the Polish market; other locale APIs serve their own markets.
 
-**Current translator (`pipeline/jobboards/nofluffjobs_com.py::_translate`) gaps found by diffing against the above:**
+**Current translator (`app/cli/jobboards/nofluffjobs_com.py::_translate`) gaps found by diffing against the above:**
 
 1. **`praca-zdalna` is silently DROPPED** (`_NON_CITY_SEGMENTS`): for the config's `…/praca-zdalna/TypeScript?criteria=city=hybrid,krakow…` URLs the translator builds `requirement=TypeScript city=hybrid,krakow seniority=mid,senior` — the intended **remote flavor is lost** (412 hits instead of the intended `city=remote,hybrid,krakow` ≈ 1446 on 2026-12-06 numbers). This is a live bug against the current `config/search.txt`, not a hypothetical.
 2. **Category landings half-work by accident**: the translator always emits `requirement={segment}`. Of the 36 category slugs, 11 are also tech keys (`backend`, `frontend`, `devops`, `testing`, `security`, `data`, …) → those get applied as a **tech** filter, not the category the UI meant (`requirement=Backend` → 3088 vs `category=backend` → 2493, subtly different sets); the other 25 slugs get **re-homed by the server** to `category=` anyway (`requirement=game-dev` → echo `category=game-dev`, 1 hit — live-verified), so they accidentally work.

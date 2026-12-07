@@ -12,7 +12,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import Iterable
 
-from pipeline.jobboards import JobOffer
+from app.cli.jobboards import JobOffer
 
 
 class KeywordSpec(ABC):

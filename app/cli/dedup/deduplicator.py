@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Iterable, Iterator
 
-from pipeline.jobboards import JobOffer
+from app.cli.jobboards import JobOffer
 
 from .base import DeduplicatedJobOffer, slugify
 

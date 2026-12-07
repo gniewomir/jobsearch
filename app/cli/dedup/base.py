@@ -12,7 +12,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from pipeline.jobboards import JobOffer
+from app.cli.jobboards import JobOffer
 
 # ł/Ł are the only Polish letters NFKD cannot decompose, so they need an
 # explicit map; the rest (ą, ę, ś, ...) lose their combining marks below.

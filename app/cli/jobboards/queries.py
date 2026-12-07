@@ -16,7 +16,7 @@ import yaml
 
 from .seniority import CANONICAL
 
-QUERIES_YAML = Path(__file__).resolve().parent.parent.parent / "config" / "queries.yaml"
+QUERIES_YAML = Path(__file__).resolve().parent.parent.parent.parent / "config" / "queries.yaml"
 
 _ALLOWED_KEYS = frozenset({"depth_days", "city", "technologies", "seniority"})
 

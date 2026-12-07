@@ -21,7 +21,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pipeline.db import HttpCacheRepository
+    from app.cli.db import HttpCacheRepository
 
 DEFAULT_TTL = 14 * 24 * 3600.0  # seconds — offer details: two weeks
 LISTINGS_TTL = 3600.0  # seconds — listings: one hour
@@ -33,12 +33,12 @@ _repository: HttpCacheRepository | None = None
 def repo() -> HttpCacheRepository:
     """Lazily open the cache db — created and migrated on first use.
 
-    pipeline.db is imported here, not at module level: the db package
+    app.cli.db is imported here, not at module level: the db package
     imports the domain packages (dedup for offer identity), the boards
     import this module, so a top-level import would cycle."""
     global _repository
     if _repository is None:
-        from pipeline.db import HttpCacheRepository, ensure_db
+        from app.cli.db import HttpCacheRepository, ensure_db
 
         _repository = HttpCacheRepository(ensure_db())
     return _repository

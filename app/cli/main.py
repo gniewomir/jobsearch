@@ -11,7 +11,7 @@ present, else published_at — falls within that period
 All decisions live here (boards only supply data, newest first):
 
 * an offer published or renewed outside the target period is skipped
-* an offer must satisfy every keyword spec (pipeline/filter), or it is
+* an offer must satisfy every keyword spec (app/cli/filter), or it is
   skipped
 * every accepted offer's description is normalized to markdown — run
   through markdownify wrapped in a div (descriptions arrive as raw
@@ -21,9 +21,9 @@ All decisions live here (boards only supply data, newest first):
   identity — each set keeps the first occurrence's properties and lists
   every unique url the job was encountered under
 * deduplicated offers are scored by vote_up/vote_down keyword lines
-  (pipeline/scoring) and written out highest score first, each with
+  (app/cli/scoring) and written out highest score first, each with
   its full description (markdown)
-* every scored offer is stored in the database (pipeline/db): new rows
+* every scored offer is stored in the database (app/cli/db): new rows
   enter as status 'found', re-encountered offers refresh their scrape
   data but keep their user-curated status (shortlisted/rejected)
 * output file data/<YYYY-MM-DD>.txt (single day) or
@@ -43,18 +43,18 @@ from zoneinfo import ZoneInfo
 import typer
 from markdownify import MarkdownConverter
 
-from pipeline.dedup import DeduplicatedJobOffer, OfferDeduplicator
-from pipeline.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
-from pipeline.filter import (
+from app.cli.dedup import DeduplicatedJobOffer, OfferDeduplicator
+from app.cli.db import HttpCacheRepository, OfferRecord, OfferRepository, ensure_db
+from app.cli.filter import (
     BlacklistCompany,
     BlacklistTech,
     BlacklistTitle,
     Seniority,
     Whitelist,
 )
-from pipeline.jobboards import BOARDS, JobBoard, JobOffer
-from pipeline.jobboards.queries import get as get_search_config
-from pipeline.scoring import ScoreCalculator
+from app.cli.jobboards import BOARDS, JobBoard, JobOffer
+from app.cli.jobboards.queries import get as get_search_config
+from app.cli.scoring import ScoreCalculator
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 

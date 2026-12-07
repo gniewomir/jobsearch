@@ -1,7 +1,7 @@
 """Offer scoring — vote_up keywords up, vote_down keywords down.
 
 Each vote_up.txt/vote_down.txt line is one scoring rule (syntax and
-matching semantics per config/AGENTS.md, parsed by pipeline.filter.rules): a
+matching semantics per config/AGENTS.md, parsed by app.cli.filter.rules): a
 line that matches the offer text adds +1 (vote_up) or -1 (vote_down), and a
 line counts once no matter how many of its values appear. The scanned
 text scope is the filter package's scope (position name, company name
@@ -14,9 +14,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from pipeline.dedup import DeduplicatedJobOffer
-from pipeline.filter import KeywordRule, parse_keyword_file
-from pipeline.filter.rules import CONFIG_DIR
+from app.cli.dedup import DeduplicatedJobOffer
+from app.cli.filter import KeywordRule, parse_keyword_file
+from app.cli.filter.rules import CONFIG_DIR
 
 VOTE_UP = CONFIG_DIR / "vote_up.txt"
 VOTE_DOWN = CONFIG_DIR / "vote_down.txt"

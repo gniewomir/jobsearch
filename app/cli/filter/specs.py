@@ -17,7 +17,7 @@ from abc import abstractmethod
 from pathlib import Path
 from typing import Iterable
 
-from pipeline.jobboards import JobOffer
+from app.cli.jobboards import JobOffer
 
 from .base import KeywordSpec, offer_texts
 from .rules import CONFIG_DIR, parse_keyword_file
@@ -97,7 +97,7 @@ class Seniority(KeywordSpec):
     non-empty (deterministic filtering of unknown levels)."""
 
     def __init__(self, allowed: Iterable[str] | None = None) -> None:
-        from pipeline.jobboards.queries import get
+        from app.cli.jobboards.queries import get
 
         self.name = "seniority"
         self.allowed = frozenset(

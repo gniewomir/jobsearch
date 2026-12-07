@@ -1,19 +1,17 @@
 """SQLite connection management.
 
 ensure_db() is the only way the rest of the codebase opens the
-database: it creates the file, applies pending migrations, and runs
-the one-time legacy .http_cache/ import — callers never check for
-existence themselves.
+database: it creates the file and applies pending migrations —
+callers never check for existence themselves.
 """
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
-from pipeline.db.legacy_http_cache import import_legacy_http_cache
-from pipeline.db.migrations import apply_migrations
+from app.cli.db.migrations import apply_migrations
 
-DB_PATH = Path(__file__).resolve().parents[2] / "data" / "jobsearch.db"
+DB_PATH = Path(__file__).resolve().parents[3] / "data" / "jobsearch.db"
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:
@@ -33,5 +31,4 @@ def ensure_db() -> sqlite3.Connection:
     """Open the database, creating/migrating it when needed; idempotent."""
     conn = connect()
     apply_migrations(conn)
-    import_legacy_http_cache(conn)
     return conn
