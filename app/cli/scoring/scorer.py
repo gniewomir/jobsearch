@@ -12,17 +12,30 @@ Scoring runs over stored offers after every scraping run, so a change
 to the keyword files propagates to offers from earlier runs too;
 best-first ordering happens in SQL (ORDER BY score DESC) when offers
 are listed, not here.
+
+Besides the keyword lines, every score carries a recency component:
+an offer published (or renewed) today scores +7 and loses 1 point per
+day since publication — 7 - age in calendar days, negative once the
+offer is older than a week (renewal re-anchors freshness, mirroring
+the pipeline's effective date). Offers with no known publication or
+renewal date get no recency component.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from app.cli.filter import KeywordRule, parse_keyword_file
 from app.cli.filter.rules import CONFIG_DIR
 
 VOTE_UP = CONFIG_DIR / "vote_up.txt"
 VOTE_DOWN = CONFIG_DIR / "vote_down.txt"
+
+# recency component: +7 for an offer published (or renewed) today,
+# -1 per calendar day since publication
+RECENCY_TODAY_POINTS = 7
+RECENCY_POINTS_PER_DAY = 1
 
 
 class Scorable(Protocol):
@@ -36,6 +49,10 @@ class Scorable(Protocol):
     company_name: str
     technology_stack: list[str]
     description: str
+    # first publication, if it can be established — recency is scored over it
+    published_at: datetime | None
+    # renewal date, if it can be established — a renewed offer counts as re-published
+    renewed_at: datetime | None
 
 
 def score_texts(offer: Scorable) -> list[str]:
@@ -43,12 +60,30 @@ def score_texts(offer: Scorable) -> list[str]:
     return [offer.position_name, offer.company_name, *offer.technology_stack, offer.description]
 
 
+def recency_points(offer: Scorable, now: datetime) -> int:
+    """+7 if published (or renewed) today, -1 per day since publication.
+
+    Age is measured in calendar days off the effective date — renewed_at
+    when the offer was renewed, else published_at, mirroring the
+    pipeline's effective date: renewal re-anchors freshness, so a
+    re-published offer counts as fresh again. Offers with no known
+    date get 0. Can go negative once the offer is older than a week —
+    no offer is dropped and stale offers sort last.
+    """
+    effective_at = offer.renewed_at if offer.renewed_at is not None else offer.published_at
+    if effective_at is None:
+        return 0
+    days_since_publication = (now.date() - effective_at.date()).days
+    return RECENCY_TODAY_POINTS - RECENCY_POINTS_PER_DAY * days_since_publication
+
+
 class ScoreCalculator:
-    """Scores offers against vote_up/vote_down keyword lines.
+    """Scores offers against vote_up/vote_down keyword lines and recency.
 
     Contract:
     * score() returns +1 per matching vote_up line, -1 per matching
-      vote_down line
+      vote_down line, plus the recency component (+7 published today,
+      -1 per day since; 0 when no date is known)
     * no offer is dropped: scores can be zero or negative
     """
 
@@ -56,15 +91,20 @@ class ScoreCalculator:
         self,
         vote_up_path: Path | None = None,
         vote_down_path: Path | None = None,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.vote_up_path = vote_up_path if vote_up_path is not None else VOTE_UP
         self.vote_down_path = vote_down_path if vote_down_path is not None else VOTE_DOWN
         self.vote_up_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.vote_up_path)
         self.vote_down_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.vote_down_path)
+        # clock for recency scoring, injectable for deterministic tests
+        self.now = now if now is not None else datetime.now
 
     def score(self, offer: Scorable) -> int:
-        """+1 per matching vote_up line, -1 per matching vote_down line."""
+        """+1 per matching vote_up line, -1 per matching vote_down line, plus recency."""
         texts = score_texts(offer)
-        return sum(rule.matches(texts) for rule in self.vote_up_rules) - sum(
-            rule.matches(texts) for rule in self.vote_down_rules
+        return (
+            sum(rule.matches(texts) for rule in self.vote_up_rules)
+            - sum(rule.matches(texts) for rule in self.vote_down_rules)
+            + recency_points(offer, self.now())
         )
