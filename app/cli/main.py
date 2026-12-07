@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Consumer: scrape offers published in a given period from all job boards into the database.
 
-Usage: run.sh pipeline [DATE]   (default: today, Europe/Warsaw)
+Usage: run.sh pipeline
 
-DATE is YYYY-MM-DD or one of: yesterday, today, week (the last 7 days
-ending today). Only offers whose effective date — renewed_at if
-present, else published_at — falls within that period
-(Europe/Warsaw timezone) are considered.
+The target period is the last depth_days days ending today
+(Europe/Warsaw), from config/queries.yaml. Only offers whose
+effective date — renewed_at if present, else published_at — falls
+within that period (Europe/Warsaw timezone) are considered.
 
 All decisions live here (boards only supply data, newest first):
 
@@ -36,7 +36,6 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from itertools import chain
-from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
 
 import typer
@@ -72,42 +71,17 @@ def root() -> None:
 
 
 @app.command(name="pipeline")
-def pipeline_command(
-    day: Annotated[
-        Optional[str],
-        typer.Argument(
-            help="Target period: 'yesterday', 'today', 'week' (last 7 days) or YYYY-MM-DD. Defaults to today (Europe/Warsaw)."
-        ),
-    ] = None,
-) -> None:
+def pipeline_command() -> None:
     """Scrape offers from the target period into the database."""
 
     def today() -> date:
         """Today's date in Europe/Warsaw."""
         return datetime.now(WARSAW).date()
 
-    def resolve_target(text: Optional[str]) -> tuple[date, date]:
-        """Translate the DATE argument into an inclusive (start, end) period."""
-        day = today()
-        if text is None or text == "today":
-            return day, day
-        if text == "yesterday":
-            return day - timedelta(days=1), day - timedelta(days=1)
-        if text == "week":
-            return day - timedelta(days=6), day
-        try:
-            parsed = date.fromisoformat(text)
-        except ValueError:
-            raise typer.BadParameter(
-                f"{text!r} is not a valid date: expected YYYY-MM-DD, 'yesterday', 'today' or 'week'"
-            ) from None
-        if parsed > day:
-            raise typer.BadParameter(f"{parsed.isoformat()} is in the future")
-        return parsed, parsed
-
-    start, end = resolve_target(day)
     # Fail fast on a malformed queries.yaml before any HTTP work.
-    get_search_config()
+    config = get_search_config()
+    end = today()
+    start = end - timedelta(days=config.depth_days - 1)
     asyncio.run(run_pipeline(start, end))
 
 @app.command(name="cache-clear")

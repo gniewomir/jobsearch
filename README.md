@@ -1,6 +1,6 @@
 # jobsearch
 
-Scrapes IT job offers published on a given day from Polish job boards
+Scrapes IT job offers published within a configured period from Polish job boards
 (theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl,
 solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates,
 and stores them in a SQLite database. After each run, every stored offer is
@@ -12,20 +12,17 @@ only view.
 Requires Python >= 3.14 and uv.
 
 ```bash
-# scrape today's offers
+# scrape offers from the configured period, then review them in the TUI
+./run.sh
+
+# scrape only
 ./run.sh pipeline
-
-# scrape last 7 days offers
-./run.sh pipeline week
-
-# scrape a specific day
-./run.sh pipeline 2026-12-04
 
 # shortlist or reject found ofers in terminal based ui
 ./run.sh tui
 ```
 
-Only offers whose publication/renewal date falls within the target day are
+Only offers whose publication/renewal date falls within the target period are
 kept.
 
 ## Storage
