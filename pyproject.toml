@@ -12,8 +12,8 @@ dependencies = [
 ]
 
 [project.scripts]
-jobsearch = "app.cli.main:app"
-jobsearch-tui = "app.tui.main:main"
+cli = "app.cli.main:app"
+tui = "app.tui.main:main"
 
 [build-system]
 requires = ["hatchling"]

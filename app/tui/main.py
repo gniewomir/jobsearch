@@ -1,7 +1,7 @@
 """Textual review UI for curated job offers.
 
 Rendering and keybindings only — browse logic lives in
-app/tui/state.py (BrowseState). Launch via jobsearch-tui or
+app/tui/state.py (BrowseState). Launch via `tui` or
 `./run.sh tui`.
 
 The repository hides offers that fail the current keyword filters

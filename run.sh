@@ -8,11 +8,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 uv sync
 if [[ $# -eq 0 ]]; then
-    uv run jobsearch pipeline
-    exec uv run jobsearch-tui
+    uv run cli pipeline
+    exec uv run tui
 fi
 if [[ "${1:-}" == "tui" ]]; then
-    10|  shift
-  exec uv run jobsearch-tui "$@"
+    shift
+    exec uv run tui "$@"
 fi
-exec uv run jobsearch "$@"
+exec uv run cli "$@"
