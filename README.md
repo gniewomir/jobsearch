@@ -2,7 +2,11 @@
 
 Scrapes IT job offers from Polish job boards (theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl, solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates, and stores them in a SQLite database. Offers get scored based on keywords and recency so they can be veted fast in terminal - without navigating UI of 7 different websites.  
 
-## queries.yaml
+## Example
+
+Example configuration for a senior focusing on TypeScript ecosystem, with PHP and Python in the crayon box, not much Java experience and deep hatred for Django. 
+
+config/queries.yaml
 
 ```yaml
 depth_days: 30
@@ -14,6 +18,38 @@ seniority:
   - senior
 ```
 
+config/blacklist_title.txt
+
+```
+# blacklist frontend roles
+"Frontend"|"Front End"|"Front-End"
+```
+
+config/blacklist_tech.txt
+
+```
+# blacklist java ecosystem
+Java|Kotlin|Scala|"Spring Boot"|Spring|Maven|JUnit|Eclipse
+```
+
+config/vote_up.txt
+
+```
+# any of 
+Nest.js|NestJS|"Nest JS"
+# all of
+PHP;Symfony
+Python
+```
+
+config/vote_down.txt
+
+```
+# to much magic 
+Django
+```
+
+Result: 
 ![TUI](docs/screenshots/tui.png)
 
 ## How to run
@@ -30,9 +66,6 @@ Requires Python >= 3.14 and uv.
 # shortlist, apply or reject found ofers in terminal based ui
 ./run.sh tui
 ```
-
-Only offers whose publication/renewal date falls within the target period are
-kept.
 
 ## Storage
 

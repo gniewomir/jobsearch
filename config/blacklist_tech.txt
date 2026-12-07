@@ -1,24 +1,17 @@
-Java
-Kotlin
-Scala
+# java ecosystem
+Java|Kotlin|Scala|"Spring Boot"|Spring|Maven|JUnit|Eclipse
+
+# MS Power BI
+"Power Platform"|"Power Apps"|"Power Query"|"Power Automate"|"Power BI"
+
+
+
 .NET
 C#
 ServiceNow
-"Spring Boot"
-Spring
 C++
 C
 Rust
-JUnit
-Maven
-Eclipse
-
-"Power Platform"
-"Power Apps"
-"Power Query"
-"Power Automate"
-"Microsoft Power BI"
-"Power BI"
 
 "React Native"
 
