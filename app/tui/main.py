@@ -40,6 +40,7 @@ class JobSearchTui(App[None]):
         Binding("f", "set_found", "found"),
         Binding("s", "set_shortlisted", "shortlist"),
         Binding("r", "set_rejected", "reject"),
+        Binding("n", "next_offer", "next"),
         Binding("t", "cycle_filter", "filter"),
         Binding("q", "quit", "quit"),
     ]
@@ -67,6 +68,10 @@ class JobSearchTui(App[None]):
 
     def action_set_rejected(self) -> None:
         self._state.set_status(OfferStatus.REJECTED)
+        self._render()
+
+    def action_next_offer(self) -> None:
+        self._state.next_offer()
         self._render()
 
     def action_cycle_filter(self) -> None:

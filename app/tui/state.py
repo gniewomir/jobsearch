@@ -78,6 +78,14 @@ class BrowseState:
             else:
                 self.cursor = previous if self.offers else 0
 
+    def next_offer(self) -> None:
+        """Advance to the next offer under the active filter, wrapping.
+
+        No status change and no re-query — just moves the cursor.
+        """
+        if self.offers:
+            self.cursor = (self.cursor + 1) % len(self.offers)
+
     def cycle_filter(self) -> None:
         """Advance to the next filter in FILTERS; cursor resets to 0."""
         self._filter_index = (self._filter_index + 1) % len(FILTERS)
