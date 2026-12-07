@@ -1,5 +1,8 @@
 # Description correct configuration syntax and intended meaning - not behaviour of consumers 
 
+## *.dist
+* configuration examples
+
 ## blacklist.txt, vote_up.txt, vote_down.txt 
 * lines starting with # are comments and should be ignored 
 * empty lines should be ignored 
