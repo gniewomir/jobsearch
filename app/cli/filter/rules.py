@@ -9,16 +9,32 @@ Line grammar (blank/# lines are skipped):
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
-from .base import contains_keyword
+from .base import _whole_word_search, contains_keyword
 
 CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
 
 ANY = "any"  # values joined with '|'
 ALL = "all"  # values joined with ';'
+
+
+@lru_cache(maxsize=None)
+def _any_pattern(values: tuple[str, ...]) -> re.Pattern[str]:
+    """Relaxed alternation over all of a rule's values: any branch plus
+    the right whole-word boundary; _whole_word_search (base.py)
+    verifies the left boundary per candidate. A match here is exactly
+    "some value occurs whole-word" — at each position the engine
+    backtracks through branches until one fits its right boundary (so
+    'java' still never matches inside 'javascript'). The values come
+    from one parsed rule, so the cache stays bounded by the keyword
+    config files."""
+    branches = "|".join(re.escape(value) for value in values)
+    return re.compile(rf"(?:{branches})(?![^\W_])", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -34,9 +50,23 @@ class KeywordRule:
         Each text is scanned separately, so a phrase can never span two
         fields. For AND-lines every value just has to appear somewhere
         (each in its own field, independently of the others).
+
+        Implementation note: `texts` are joined with "\\n" into one
+        haystack and scanned once with precompiled relaxed patterns
+        (base.py) instead of once per value per text — matching is the
+        hot loop over every stored offer, so this matters. The join is
+        invisible to semantics: a keyword value cannot contain a
+        newline (values are single config-file lines) and "\\n" is a
+        word delimiter exactly like a string edge, so no match can span
+        two fields and the whole-word boundary check behaves at the
+        join as it does at string edges.
         """
-        present = (any(contains_keyword(text, value) for text in texts) for value in self.values)
-        return any(present) if self.relation == ANY else all(present)
+        haystack = "\n".join(texts)
+        if self.relation == ANY:
+            return _whole_word_search(_any_pattern(self.values), haystack)
+        return all(
+            contains_keyword(haystack, value) for value in self.values
+        )
 
 
 def parse_keyword_file(path: Path) -> tuple[KeywordRule, ...]:

@@ -1,11 +1,21 @@
 # jobsearch
 
-Scrapes IT job offers published within a configured period from Polish job boards
-(theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl,
-solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates,
-and stores them in a SQLite database. After each run, every stored offer is
-re-scored with the current keyword rules — the TUI over the database is the
-only view.
+Scrapes IT job offers from Polish job boards (theprotocol.it, justjoin.it, it.pracuj.pl, nofluffjobs.com, czyjesteldorado.pl,  
+solid.jobs, bulldogjob.pl), filters them against keyword rules, deduplicates, and stores them in a SQLite database. Offers get scored based on keywords and recency so they can be veted fast - without navigating UI of 7 different websites.  
+
+## queries.yaml
+
+```yaml
+depth_days: 30
+city: Kraków
+technologies:
+  - JavaScript
+  - TypeScript
+seniority:
+  - senior
+```
+
+![TUI](docs/screenshots/tui.svg)
 
 ## How to run
 

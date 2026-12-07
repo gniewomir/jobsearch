@@ -36,5 +36,4 @@ technologies:
 # are dropped from that board's queries (with a warning) 
 # but still can be enforced by the post-scrape filter.
 seniority:
-  - mid
   - senior
