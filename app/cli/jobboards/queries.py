@@ -2,10 +2,14 @@
 of truth for what each board scrapes (ADR 0002).
 
 The file is board-agnostic: depth_days, city, technologies, seniority.
-Each board module resolves these values against its own vocabularies
-and generates its queries. A malformed file or unknown canonical
-seniority value is a fatal error; board-specific tech skips are
-reported as warnings by the board modules, never silent.
+Every criterion key is optional — an absent key means "unrestricted"
+for that dimension (ADR 0002, amended 2026-12-07); a key that is
+present must be valid and non-empty (an empty list is a fatal error,
+not "unrestricted"). Each board module resolves these values against
+its own vocabularies and generates its queries. A malformed file or
+unknown canonical seniority value is a fatal error; board-specific
+tech skips are reported as warnings by the board modules, never
+silent.
 """
 from __future__ import annotations
 
@@ -25,12 +29,19 @@ _loaded: SearchConfig | None = None
 
 @dataclass(frozen=True)
 class SearchConfig:
-    """Validated canonical search definition."""
+    """Validated canonical search definition.
+
+    city / technologies / seniority are None when the config leaves the
+    key unset — None means "unrestricted" (ADR 0002): the board modules
+    drop that facet from their queries, and an unset city additionally
+    collapses the city ∪ remote query pair into a single all-locations
+    query.
+    """
 
     depth_days: int
-    city: str
-    technologies: tuple[str, ...]
-    seniority: tuple[str, ...]
+    city: str | None
+    technologies: tuple[str, ...] | None
+    seniority: tuple[str, ...] | None
 
 
 def load(path: Path | None = None) -> SearchConfig:
@@ -59,30 +70,40 @@ def load(path: Path | None = None) -> SearchConfig:
         )
 
     city = raw.get("city")
-    if not isinstance(city, str) or not city.strip():
-        raise ValueError(
-            f"{config_path.name}: city must be a non-empty string, got {city!r}"
-        )
-    city = city.strip()
+    if city is not None:
+        if not isinstance(city, str) or not city.strip():
+            raise ValueError(
+                f"{config_path.name}: city must be a non-empty string, got {city!r}"
+            )
+        city = city.strip()
 
-    technologies = _string_list(raw.get("technologies"), "technologies", config_path)
-    seniority = _string_list(raw.get("seniority"), "seniority", config_path)
-    bad = [value for value in seniority if value not in CANONICAL]
-    if bad:
-        raise ValueError(
-            f"{config_path.name}: unknown seniority values {bad}; "
-            f"allowed: {sorted(CANONICAL)}"
-        )
+    technologies = _string_list(
+        raw.get("technologies"), "technologies", config_path, optional=True
+    )
+    seniority = _string_list(
+        raw.get("seniority"), "seniority", config_path, optional=True
+    )
+    if seniority is not None:
+        bad = [value for value in seniority if value not in CANONICAL]
+        if bad:
+            raise ValueError(
+                f"{config_path.name}: unknown seniority values {bad}; "
+                f"allowed: {sorted(CANONICAL)}"
+            )
 
     return SearchConfig(
         depth_days=depth_days,
         city=city,
-        technologies=tuple(technologies),
-        seniority=tuple(seniority),
+        technologies=tuple(technologies) if technologies is not None else None,
+        seniority=tuple(seniority) if seniority is not None else None,
     )
 
 
-def _string_list(value, name: str, config_path: Path) -> list[str]:
+def _string_list(
+    value, name: str, config_path: Path, *, optional: bool = False
+) -> list[str] | None:
+    if value is None and optional:
+        return None  # key unset — "unrestricted" (ADR 0002)
     if not isinstance(value, list) or not value:
         raise ValueError(
             f"{config_path.name}: {name} must be a non-empty list, got {value!r}"

@@ -25,13 +25,19 @@
 
 ## config.yaml
 * canonical, board-agnostic search definition (ADR 0002)
-* keys (all required except depth_days which defaults to 7):
-  * `depth_days` — positive integer; search depth in days
+* keys (all optional; an absent key means "unrestricted" for that dimension):
+  * `depth_days` — positive integer; search depth in days; default 7
   * `city` — non-empty string; canonical city display name (e.g. `Kraków`)
   * `technologies` — non-empty list of technology name strings
   * `seniority` — non-empty list; each entry must be one of
     `junior | mid | senior | lead | manager | head | executive`
 * unknown keys, wrong types, empty lists, or unknown seniority values
-  are a fatal error
+  are a fatal error — "unrestricted" is expressed by absence, not by an empty list
+* when `city` is present, two queries are generated per technology × seniority
+  (city-scoped + remote); when `city` is absent, one all-locations query per
+  technology is generated instead
+* when `technologies` is absent, a single query without the technology facet is
+  generated; when `seniority` is absent, the seniority facet and the post-scrape
+  seniority filter are both omitted
 * the file exposes zero board-specific information — value mappings
   live in board modules

@@ -6,7 +6,9 @@ returns the ENTIRE active IT offer list in one JSON array (filter
 params are ignored server-side). Queries from the canonical search
 config (ADR 0002) are applied as local predicates: tech → subCategory
 (substring containment), city → companyCity, seniority → experienceLevel,
-remote → the verified Zdalnie remotePossible set.
+remote → the verified Zdalnie remotePossible set. A config key left
+unset drops its predicate entirely (all locations / any technology /
+any level).
 
 The listing carries identity, dates and the technology stack, but no
 description — each offer gets one detail fetch. See docs/hosts/solid.jobs.md.
@@ -69,15 +71,35 @@ class SolidJobs(JobBoard):
     name = "solid.jobs"
 
     def _predicates(self, cfg, board_vocab: vocab.BoardVocab) -> list[_Predicate]:
-        levels = frozenset(sen.expand(list(cfg.seniority), sen.SOLID_VALUES))
-        for value in sen.unmappable(list(cfg.seniority), sen.SOLID_VALUES):
-            vocab.warn_skip(self.name, "seniority", value)
-        city = board_vocab.resolve_city(cfg.city) or cfg.city
+        levels: frozenset[str] = frozenset()
+        if cfg.seniority is not None:
+            levels = frozenset(sen.expand(list(cfg.seniority), sen.SOLID_VALUES))
+            for value in sen.unmappable(list(cfg.seniority), sen.SOLID_VALUES):
+                vocab.warn_skip(self.name, "seniority", value)
+        city: str | None = None
+        if cfg.city is not None:
+            city = board_vocab.resolve_city(cfg.city) or cfg.city
+        # Unrestricted technologies → one predicate without the subcategory filter.
+        if cfg.technologies is None:
+            subs: list[str | None] = [None]
+        else:
+            subs = []
+            for tech in cfg.technologies:
+                sub = board_vocab.resolve_tech(tech)
+                if sub is None:
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                subs.append(sub)
         out: list[_Predicate] = []
-        for tech in cfg.technologies:
-            sub = board_vocab.resolve_tech(tech)
-            if sub is None:
-                vocab.warn_skip(self.name, "technology", tech)
+        for sub in subs:
+            # Unrestricted city → a single all-locations predicate (the
+            # full listing is already in memory; no city/remote split
+            # needed — a no-city no-remote predicate matches everything).
+            if city is None:
+                out.append(_Predicate(
+                    subcategory=sub, city=None, remote=False,
+                    experience_levels=levels,
+                ))
                 continue
             out.append(_Predicate(
                 subcategory=sub, city=city, remote=False,

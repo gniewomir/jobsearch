@@ -6,7 +6,10 @@ a pagination marker — lives inside `self.__next_f.push(...)` script
 chunks (the RSC "flight" payload). Queries are generated from the
 canonical search config (ADR 0002) as /search?tag[]=…&city[]=… /
 workMode[]=remote URLs with exact facet values (always `[]`, exact
-case) so the silent-ignore trap cannot trigger.
+case) so the silent-ignore trap cannot trigger. A config key left
+unset drops its facet param (the bare /search?postedWithin=…&sort=newest
+is the site's unfiltered default); an unrestricted city collapses the
+city/workMode pair into one all-locations URL.
 
 The listing payload already carries everything needed per job — title,
 company, keywords, `postedAt` epoch and the full description — so no
@@ -217,42 +220,73 @@ class CzyJestEldorado(JobBoard):
     name = "czyjesteldorado.pl"
 
     def _search_urls(self, cfg, board_vocab: vocab.BoardVocab) -> list[str]:
-        levels = sen.expand(list(cfg.seniority), sen.ELDO_NFJ_VALUES)
-        for value in sen.unmappable(list(cfg.seniority), sen.ELDO_NFJ_VALUES):
-            vocab.warn_skip(self.name, "seniority", value)
-        city = board_vocab.resolve_city(cfg.city) or cfg.city
+        levels: list = []
+        if cfg.seniority is not None:
+            levels = sen.expand(list(cfg.seniority), sen.ELDO_NFJ_VALUES)
+            for value in sen.unmappable(list(cfg.seniority), sen.ELDO_NFJ_VALUES):
+                vocab.warn_skip(self.name, "seniority", value)
+        city: str | None = None
+        if cfg.city is not None:
+            city = board_vocab.resolve_city(cfg.city) or cfg.city
         depth = f"{cfg.depth_days}d"
+        # Unrestricted technologies → one URL without the tag[] facet.
+        if cfg.technologies is None:
+            tags: list[str | None] = [None]
+        else:
+            tags = []
+            for tech in cfg.technologies:
+                tag = board_vocab.resolve_tech(tech)
+                if tag is None:
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                tags.append(tag)
         out: list[str] = []
-        for tech in cfg.technologies:
-            tag = board_vocab.resolve_tech(tech)
-            if tag is None:
-                vocab.warn_skip(self.name, "technology", tech)
+        for tag in tags:
+            tag_params = [("tag[]", tag)] if tag is not None else []
+            level_params = [("seniority[]", level) for level in levels]
+            # Unrestricted city → a single all-locations URL (no city[] /
+            # workMode[] facets — it already contains every remote offer).
+            if city is None:
+                out.append(
+                    "https://czyjesteldorado.pl/search?"
+                    + urlencode(
+                        [
+                            ("postedWithin", depth),
+                            *tag_params,
+                            ("sort", "newest"),
+                            *level_params,
+                        ],
+                        safe="",
+                    )
+                )
                 continue
             # city-scoped (any work mode)
-            city_params: list[tuple[str, str]] = [
-                ("postedWithin", depth),
-                ("tag[]", tag),
-                ("city[]", city),
-                ("sort", "newest"),
-            ]
-            for level in levels:
-                city_params.append(("seniority[]", level))
             out.append(
                 "https://czyjesteldorado.pl/search?"
-                + urlencode(city_params, safe="")
+                + urlencode(
+                    [
+                        ("postedWithin", depth),
+                        *tag_params,
+                        ("city[]", city),
+                        ("sort", "newest"),
+                        *level_params,
+                    ],
+                    safe="",
+                )
             )
             # remote-scoped
-            remote_params: list[tuple[str, str]] = [
-                ("postedWithin", depth),
-                ("tag[]", tag),
-                ("workMode[]", "remote"),
-                ("sort", "newest"),
-            ]
-            for level in levels:
-                remote_params.append(("seniority[]", level))
             out.append(
                 "https://czyjesteldorado.pl/search?"
-                + urlencode(remote_params, safe="")
+                + urlencode(
+                    [
+                        ("postedWithin", depth),
+                        *tag_params,
+                        ("workMode[]", "remote"),
+                        ("sort", "newest"),
+                        *level_params,
+                    ],
+                    safe="",
+                )
             )
         return out
 

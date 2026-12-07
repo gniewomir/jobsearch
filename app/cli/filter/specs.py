@@ -100,9 +100,10 @@ class Whitelist(KeywordSpec):
 
 class Seniority:
     """Satisfied when the offer's canonical seniority intersects the
-    configured list (ADR 0002). An empty configured list demands
-    nothing; an offer with empty seniority is dropped when the list is
-    non-empty (deterministic filtering of unknown levels).
+    configured list (ADR 0002). An unrestricted seniority (config key
+    absent) demands nothing; an offer with empty seniority is dropped
+    when the list is non-empty (deterministic filtering of unknown
+    levels).
 
     Not a KeywordSpec: it reads config.yaml rather than a keyword
     file and needs offer.seniority — a field only JobOffer carries —
@@ -116,7 +117,7 @@ class Seniority:
 
         self.name = "seniority"
         self.allowed = frozenset(
-            allowed if allowed is not None else get().seniority
+            allowed if allowed is not None else (get().seniority or ())
         )
 
     def is_satisfied_by(self, offer: JobOffer) -> bool:

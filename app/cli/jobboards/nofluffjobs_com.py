@@ -6,6 +6,11 @@ Queries are generated from the canonical search config (ADR 0002) as
     city=<slug> requirement=<Tech> seniority=mid,senior   (city query)
     city=remote requirement=<Tech> seniority=mid,senior   (remote query)
 
+A config key left unset drops its criterion from the string (the
+all-absent `rawSearch` "" is the site's default unfiltered search);
+an unrestricted city collapses the city/remote pair into one
+all-locations search.
+
 `sort=NEWEST` orders by coalesce(renewed, posted); early termination
 stops when that composite falls outside depth_days. The listing carries
 dates but no description and only a 3-item tech preview, so stack +
@@ -49,27 +54,45 @@ class NoFluffJobs(JobBoard):
     name = "nofluffjobs.com"
 
     def _raw_searches(self, cfg, board_vocab: vocab.BoardVocab) -> list[str]:
-        levels = sen.expand(list(cfg.seniority), sen.ELDO_NFJ_VALUES)
-        for value in sen.unmappable(list(cfg.seniority), sen.ELDO_NFJ_VALUES):
-            vocab.warn_skip(self.name, "seniority", value)
-        city_slug = board_vocab.resolve_city(cfg.city) or cfg.city.casefold()
-        # Kraków → krakow style if the vocab returned a display name
-        if " " not in city_slug and any(c.isupper() for c in city_slug):
-            city_slug = (
-                city_slug.casefold()
-                .replace("ó", "o").replace("ń", "n").replace("ł", "l")
-                .replace("ś", "s").replace("ź", "z").replace("ż", "z")
-                .replace("ć", "c").replace("ą", "a").replace("ę", "e")
-            )
+        levels: list = []
+        if cfg.seniority is not None:
+            levels = sen.expand(list(cfg.seniority), sen.ELDO_NFJ_VALUES)
+            for value in sen.unmappable(list(cfg.seniority), sen.ELDO_NFJ_VALUES):
+                vocab.warn_skip(self.name, "seniority", value)
+        city_slug: str | None = None
+        if cfg.city is not None:
+            city_slug = board_vocab.resolve_city(cfg.city) or cfg.city.casefold()
+            # Kraków → krakow style if the vocab returned a display name
+            if " " not in city_slug and any(c.isupper() for c in city_slug):
+                city_slug = (
+                    city_slug.casefold()
+                    .replace("ó", "o").replace("ń", "n").replace("ł", "l")
+                    .replace("ś", "s").replace("ź", "z").replace("ż", "z")
+                    .replace("ć", "c").replace("ą", "a").replace("ę", "e")
+                )
+        # Unrestricted technologies → one search without the requirement criterion.
+        if cfg.technologies is None:
+            requirements: list[str | None] = [None]
+        else:
+            requirements = []
+            for tech in cfg.technologies:
+                requirement = board_vocab.resolve_tech(tech)
+                if requirement is None:
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                requirements.append(requirement)
         out: list[str] = []
-        for tech in cfg.technologies:
-            requirement = board_vocab.resolve_tech(tech)
-            if requirement is None:
-                vocab.warn_skip(self.name, "technology", tech)
-                continue
-            parts_base = [f"requirement={requirement}"]
+        for requirement in requirements:
+            parts_base: list[str] = []
+            if requirement is not None:
+                parts_base.append(f"requirement={requirement}")
             if levels:
                 parts_base.append(f"seniority={','.join(levels)}")
+            # Unrestricted city → one all-locations search (no city=
+            # criterion — the site default covers remote offers too).
+            if city_slug is None:
+                out.append(" ".join(parts_base))
+                continue
             out.append(" ".join([f"city={city_slug}", *parts_base]))
             out.append(" ".join(["city=remote", *parts_base]))
         return out

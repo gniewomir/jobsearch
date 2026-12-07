@@ -5,6 +5,10 @@ Queries are generated from the canonical search config (ADR 0002):
     filters: {city: ["Kraków"], skills: ["JavaScript"], experienceLevel: [...]}
     filters: {city: ["Remote"], skills: ["JavaScript"], experienceLevel: [...]}
 
+A config key left unset drops its filter key (an empty filters object
+is the board's unfiltered default); an unrestricted city collapses
+the city/Remote pair into one all-locations filter.
+
 The public GraphQL endpoint returns every JobOffer field per listing
 node — including publishedAt and description — so no per-offer fetches
 are needed. See docs/hosts/bulldogjob.pl.md.
@@ -59,24 +63,40 @@ class BulldogJob(JobBoard):
     name = "bulldogjob.pl"
 
     def _filters(self, cfg, board_vocab: vocab.BoardVocab) -> list[dict[str, list[str]]]:
-        levels = sen.expand(list(cfg.seniority), sen.BULLDOG_VALUES)
-        for value in sen.unmappable(list(cfg.seniority), sen.BULLDOG_VALUES):
-            vocab.warn_skip(self.name, "seniority", value)
-        city = board_vocab.resolve_city(cfg.city) or cfg.city
+        levels: list = []
+        if cfg.seniority is not None:
+            levels = sen.expand(list(cfg.seniority), sen.BULLDOG_VALUES)
+            for value in sen.unmappable(list(cfg.seniority), sen.BULLDOG_VALUES):
+                vocab.warn_skip(self.name, "seniority", value)
+        city: str | None = None
+        if cfg.city is not None:
+            city = board_vocab.resolve_city(cfg.city) or cfg.city
+        # Unrestricted technologies → one filter without the skills key.
+        if cfg.technologies is None:
+            skills: list[str | None] = [None]
+        else:
+            skills = []
+            for tech in cfg.technologies:
+                skill = board_vocab.resolve_tech(tech)
+                if skill is None and board_vocab.technologies:
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                skills.append(skill or tech)
         out: list[dict[str, list[str]]] = []
-        for tech in cfg.technologies:
-            skill = board_vocab.resolve_tech(tech)
-            if skill is None and board_vocab.technologies:
-                vocab.warn_skip(self.name, "technology", tech)
-                continue
-            skill = skill or tech
-            base: dict[str, list[str]] = {"skills": [skill]}
+        for skill in skills:
+            base: dict[str, list[str]] = {}
+            if skill is not None:
+                base["skills"] = [skill]
             if levels:
                 base["experienceLevel"] = list(levels)
-            city_q = {**base, "city": [city]}
-            remote_q = {**base, "city": ["Remote"]}
-            out.append(city_q)
-            out.append(remote_q)
+            # Unrestricted city → one all-locations filter (no city key —
+            # every city set already contains the Remote offers, see the
+            # host doc's city-multi-value oddity).
+            if city is None:
+                out.append(dict(base))
+                continue
+            out.append({**base, "city": [city]})
+            out.append({**base, "city": ["Remote"]})
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:

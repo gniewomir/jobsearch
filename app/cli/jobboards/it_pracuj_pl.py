@@ -7,6 +7,10 @@ Queries are generated from the canonical search config (ADR 0002):
   name> + itth=<tech id>; remote query uses wm=home-office + itth.
   Seniority is NOT expressible in the API — enforced only by the
   post-scrape Seniority filter. depth_days snaps to p∈{1,3,7,14,30}.
+  A config key left unset drops its facet: no city → a single
+  all-locations query (no wp/wm — the filter-less baseline is
+  live-verified on the count endpoint, the listing follows the site's
+  all-Poland default), no technologies → no itth.
 * GET /offer/{offerId}/composed?languageCode=en — full offer detail
   (TLS-fingerprint-gated; curl_cffi Chrome impersonation).
 
@@ -55,24 +59,37 @@ class ItPracujPl(JobBoard):
 
     def _queries(self, cfg, board_vocab: vocab.BoardVocab) -> list[list[tuple[str, str]]]:
         depth = search_queries.snap_pracuj_depth(cfg.depth_days)
+        # Unrestricted technologies → one query without the itth facet.
+        if cfg.technologies is None:
+            tech_ids: list[str | None] = [None]
+        else:
+            tech_ids = []
+            for tech in cfg.technologies:
+                tech_id = board_vocab.resolve_tech_id(tech)
+                if tech_id is None:
+                    # fall back to name-only dictionary; still need an id
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                tech_ids.append(tech_id)
         out: list[list[tuple[str, str]]] = []
-        for tech in cfg.technologies:
-            tech_id = board_vocab.resolve_tech_id(tech)
-            if tech_id is None:
-                # fall back to name-only dictionary; still need an id
-                vocab.warn_skip(self.name, "technology", tech)
+        for tech_id in tech_ids:
+            tech_params = [("itth", tech_id)] if tech_id is not None else []
+            # Unrestricted city → one all-locations query (no wp/wm
+            # facets); `rd` is documented as ignored without `wp`.
+            if cfg.city is None:
+                out.append([*tech_params, ("p", str(depth))])
                 continue
             # city-scoped (any work mode)
             out.append([
                 ("wp", cfg.city),
-                ("itth", tech_id),
+                *tech_params,
                 ("p", str(depth)),
                 ("rd", "30"),
             ])
             # remote-scoped
             out.append([
                 ("wm", "home-office"),
-                ("itth", tech_id),
+                *tech_params,
                 ("p", str(depth)),
             ])
         return out

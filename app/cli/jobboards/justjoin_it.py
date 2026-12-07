@@ -7,7 +7,11 @@ Queries are generated from the canonical search config (ADR 0002):
         &experienceLevels=...&remoteWorkOptions=remote
         &sortBy=publishedAt&orderBy=descending&itemsCount=100&from={offset}
 
-Two queries per technology: one city-scoped, one remote-scoped.
+Two queries per technology when a city is configured: one city-scoped,
+one remote-scoped; with the city unrestricted a single all-locations
+query is sent instead. A config key left unset drops its facet from
+the query (categories / experienceLevels — the all-filters-absent
+baseline is live-verified in the host doc).
 `publishedSinceDays` is widened (depth×2) because the API window keys
 on first publication while the consumer filters on effective date.
 
@@ -105,25 +109,41 @@ class JustJoinIt(JobBoard):
         return body
 
     def _queries(self, cfg, board_vocab: vocab.BoardVocab) -> list[dict]:
-        levels = sen.expand(list(cfg.seniority), sen.JUSTJOIN_VALUES)
-        for value in sen.unmappable(list(cfg.seniority), sen.JUSTJOIN_VALUES):
-            vocab.warn_skip(self.name, "seniority", value)
+        levels: list = []
+        if cfg.seniority is not None:
+            levels = sen.expand(list(cfg.seniority), sen.JUSTJOIN_VALUES)
+            for value in sen.unmappable(list(cfg.seniority), sen.JUSTJOIN_VALUES):
+                vocab.warn_skip(self.name, "seniority", value)
         published = str(search_queries.justjoin_published_since_days(cfg.depth_days))
+        # Unrestricted technologies → one query without the categories facet.
+        if cfg.technologies is None:
+            categories: list[str | None] = [None]
+        else:
+            categories = []
+            for tech in cfg.technologies:
+                category = board_vocab.resolve_tech(tech)
+                if category is None:
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                categories.append(category)
         out: list[dict] = []
-        for tech in cfg.technologies:
-            category = board_vocab.resolve_tech(tech)
-            if category is None:
-                vocab.warn_skip(self.name, "technology", tech)
-                continue
+        for category in categories:
             base = {
-                "categories": category,
                 "publishedSinceDays": published,
                 "sortBy": "publishedAt",
                 "orderBy": "descending",
                 "itemsCount": str(_PAGE_SIZE),
             }
+            if category is not None:
+                base["categories"] = category
             if levels:
                 base["experienceLevels"] = list(levels)
+            # Unrestricted city → one all-locations query (no city /
+            # remoteWorkOptions facets) — it already contains every
+            # remote offer, so the city ∪ remote pair collapses.
+            if cfg.city is None:
+                out.append(dict(base))
+                continue
             # city-scoped
             city_q = dict(base)
             city_q["city"] = cfg.city

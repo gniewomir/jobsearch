@@ -6,7 +6,8 @@ backend lives on the unchallenged `apus-api.theprotocol.it` host
 
 * listings come from `POST /offers/_search?pageNumber=N&pageSize=50`
   with a JSON filter body generated from the canonical search config
-  (ADR 0002: city query + remote query per technology);
+  (ADR 0002: city query + remote query per technology; a config key
+  left unset drops its facet — empty arrays mean "no filter");
 * the POST is antiforgery-gated: a `GET /csrf-token` hands out the
   `_stemantiforgery` + `XSRF-TOKEN` cookies that must accompany every
   search request (401 without them);
@@ -112,30 +113,49 @@ class TheProtocolIt(JobBoard):
         return {"Cookie": self._cookie, "X-XSRF-TOKEN": self._xsrf_token}
 
     def _bodies(self, cfg, board_vocab: vocab.BoardVocab) -> list[dict]:
-        """City + remote query bodies for every resolvable technology."""
-        level_ids = sen.expand(list(cfg.seniority), sen.THEPROTOCOL_IDS)
-        for value in sen.unmappable(list(cfg.seniority), sen.THEPROTOCOL_IDS):
-            vocab.warn_skip(self.name, "seniority", value)
-        city = board_vocab.resolve_city(cfg.city) or cfg.city
-        # API accepts urlName or display name; prefer lowercase urlName.
-        city_value = city.casefold().replace("ó", "o").replace("ń", "n")
-        city_value = (
-            city_value.replace("ł", "l").replace("ś", "s")
-            .replace("ź", "z").replace("ż", "z").replace("ć", "c").replace("ą", "a").replace("ę", "e")
-        )
+        """Query bodies — city + remote per resolvable technology; an
+        unrestricted config dimension drops its facet (empty arrays
+        mean "no filter" on this API)."""
+        level_ids: list = []
+        if cfg.seniority is not None:
+            level_ids = sen.expand(list(cfg.seniority), sen.THEPROTOCOL_IDS)
+            for value in sen.unmappable(list(cfg.seniority), sen.THEPROTOCOL_IDS):
+                vocab.warn_skip(self.name, "seniority", value)
+        # Unrestricted technologies → one body without the technology facet.
+        if cfg.technologies is None:
+            resolved_techs: list[str | None] = [None]
+        else:
+            resolved_techs = []
+            for tech in cfg.technologies:
+                resolved = board_vocab.resolve_tech(tech)
+                if resolved is None:
+                    vocab.warn_skip(self.name, "technology", tech)
+                    continue
+                resolved_techs.append(resolved)
+        # Unrestricted city → a single all-locations body (no cities /
+        # workModeCodes facets — it already contains every remote offer).
+        if cfg.city is None:
+            scopes = ("all",)
+            city_value: str | None = None
+        else:
+            scopes = ("city", "remote")
+            city = board_vocab.resolve_city(cfg.city) or cfg.city
+            # API accepts urlName or display name; prefer lowercase urlName.
+            city_value = city.casefold().replace("ó", "o").replace("ń", "n")
+            city_value = (
+                city_value.replace("ł", "l").replace("ś", "s")
+                .replace("ź", "z").replace("ż", "z").replace("ć", "c").replace("ą", "a").replace("ę", "e")
+            )
         bodies: list[dict] = []
-        for tech in cfg.technologies:
-            resolved = board_vocab.resolve_tech(tech)
-            if resolved is None:
-                vocab.warn_skip(self.name, "technology", tech)
-                continue
-            for scope in ("city", "remote"):
+        for resolved in resolved_techs:
+            for scope in scopes:
                 body = _empty_body()
-                body["expectedTechnologies"] = [resolved]
+                if resolved is not None:
+                    body["expectedTechnologies"] = [resolved]
                 body["positionLevelIds"] = list(level_ids)
                 if scope == "city":
                     body["cities"] = [city_value]
-                else:
+                elif scope == "remote":
                     body["workModeCodes"] = ["home-office"]
                 bodies.append(body)
         return bodies

@@ -98,14 +98,16 @@ Canonical, board-agnostic search definition (ADR 0002). Each board
 module generates its own API queries from these fields:
 
 * `depth_days` — search depth in days (default 7)
-* `city` — city display name (e.g. `Kraków`)
-* `technologies` — list of technology names
-* `seniority` — list of `junior | mid | senior | lead | manager | head | executive`
+* `city` — city display name (e.g. `Kraków`); omit to search every location
+* `technologies` — list of technology names; omit to search every technology
+* `seniority` — list of `junior | mid | senior | lead | manager | head | executive`; omit to accept every level
 
-Two queries are generated per technology: one scoped to the city, one
-scoped to remote roles. A technology a board cannot express is skipped
-for that board with a warning. See `config/AGENTS.md` for the full
-schema and seniority fold rules.
+Every criterion key is optional — an omitted key means "unrestricted"
+for that dimension. When a city is configured, two queries are
+generated per technology: one scoped to the city, one scoped to
+remote roles. A technology a board cannot express is skipped for that
+board with a warning. See `config/AGENTS.md` for the full schema and
+seniority fold rules.
 
 ### Keyword files
 
