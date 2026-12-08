@@ -35,6 +35,14 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Callable, Iterator
 
+# Column list shared by every full-row SELECT — one place so the
+# readers (_record) and the queries cannot drift apart.
+_SELECT = (
+    "id, company_slug, position_slug, job_id, jobboard_name,"
+    " position_name, company_name, published_at, renewed_at,"
+    " technology_stack, description, score, status, passes_filters"
+)
+
 
 class OfferStatus(StrEnum):
     """Lifecycle of an offer; user-curated from 'found' onwards."""
@@ -208,13 +216,23 @@ class OfferRepository:
         else:
             where, params = "", ()
         query = (
-            "SELECT id, company_slug, position_slug, job_id, jobboard_name,"
-            " position_name, company_name, published_at, renewed_at,"
-            " technology_stack, description, score, status, passes_filters"
-            " FROM offers" + where + " ORDER BY score DESC, first_seen_at ASC"
+            f"SELECT {_SELECT} FROM offers{where}"
+            " ORDER BY score DESC, first_seen_at ASC"
         )
         rows = self._conn.execute(query, params)
         return [_record(row, self._urls(row[0])) for row in rows]
+
+    def get(self, offer_id: int) -> OfferRecord | None:
+        """One offer by its row id, or None when no such row exists.
+
+        Single-row addressing for consumers that track one offer at a
+        time (the tui's cursor, an mcp tool call); the pipeline never
+        needs it — it only ever sees fresh offers before they have ids.
+        """
+        row = self._conn.execute(
+            f"SELECT {_SELECT} FROM offers WHERE id = ?", (offer_id,)
+        ).fetchone()
+        return _record(row, self._urls(row[0])) if row is not None else None
 
     def count_by_status(self) -> dict[OfferStatus, int]:
         """Offer count per status; statuses with no rows count as 0.

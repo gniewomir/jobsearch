@@ -3,6 +3,7 @@
 # Usage: ./run.sh               (pipeline, then TUI)
 #        ./run.sh pipeline
 #        ./run.sh tui
+#        ./run.sh mcp          (MCP server over stdio, for editor agents)
 #        ./run.sh cache-clear
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -14,5 +15,9 @@ fi
 if [[ "${1:-}" == "tui" ]]; then
     shift
     exec uv run tui "$@"
+fi
+if [[ "${1:-}" == "mcp" ]]; then
+    shift
+    exec uv run jobsearch-mcp "$@"
 fi
 exec uv run cli "$@"

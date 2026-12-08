@@ -6,6 +6,7 @@ dependencies = [
     "curl-cffi>=0.17.0",
     "httpx>=0.28.0",
     "markdownify>=1.2.4",
+    "mcp>=2.3.0",
     "pyyaml>=6.0",
     "textual>=1.0,<7",
     "typer>=0.29.3",
@@ -14,6 +15,7 @@ dependencies = [
 [project.scripts]
 cli = "app.cli.main:app"
 tui = "app.tui.main:main"
+jobsearch-mcp = "app.mcp.main:main"
 
 [build-system]
 requires = ["hatchling"]

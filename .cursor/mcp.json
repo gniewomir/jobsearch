@@ -1,0 +1,8 @@
+{
+    "mcpServers": {
+        "jobsearch": {
+            "command": "${workspaceFolder}/run.sh",
+            "args": ["mcp"]
+        }
+    }
+}

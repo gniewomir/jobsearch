@@ -84,9 +84,18 @@ cp -n config/example/* config/
 # shortlist, apply or reject found ofers in terminal based ui
 ./run.sh tui
 
+# serve stored offers to MCP clients (registered project-locally for Cursor in .cursor/mcp.json)
+./run.sh mcp
+
 # clear http responses cache
 ./run.sh cache-clear
 ```
+
+## MCP server
+
+`./run.sh mcp` serves stored offers to MCP clients. It is registered project-locally in `.cursor/mcp.json`.
+
+Cursor treats project-scope MCP servers as untrusted — the config ships with the repo and can specify an arbitrary shell command, so it is never auto-enabled. Enable it once via **Customize → MCPs**; the approval is remembered per project.
 
 ## How to configure
 
