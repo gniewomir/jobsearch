@@ -51,3 +51,18 @@ depth_days: 1
 # Leave unset to accept every seniority level.
 # seniority:
 #   - senior
+
+
+# --- Infrastructure paths (optional, not search dimensions) ---
+# Absence means the package default, never "unrestricted".
+
+# SQLite database file the app reads and writes (offers and the HTTP
+# cache share it). Parent directories are created on demand.
+# Default: data/jobsearch.db (gitignored). Relative paths are
+# resolved against the project root.
+# database_path: data/jobsearch.db
+
+# Directory holding the forward-only schema migrations (NNN_name.sql,
+# app/db/AGENTS.md). Must be an existing directory when set.
+# Default: app/db/migrations.
+# migrations_dir: app/db/migrations

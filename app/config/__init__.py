@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.config.keywords import KeywordRule, parse_keyword_file
-from app.config.paths import CONFIG_DIR, EXAMPLE_DIR
+from app.config.paths import CONFIG_DIR, EXAMPLE_DIR, PROJECT_ROOT
 from app.config.search import CANONICAL, SearchConfig, load as load_search
 
 # Files ensure_config() manages — each must have a counterpart in EXAMPLE_DIR.
@@ -84,6 +84,7 @@ __all__ = [
     "CONFIG_DIR",
     "Config",
     "KeywordRule",
+    "PROJECT_ROOT",
     "SearchConfig",
     "ensure_config",
 ]

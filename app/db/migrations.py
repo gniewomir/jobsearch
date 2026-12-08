@@ -1,11 +1,15 @@
 """Simplistic forward-only migrations.
 
-Each migration is a numbered .sql file in migrations/ (001_init.sql,
-002_add_offers.sql, ...). Applied versions are recorded in the
-schema_migrations table — never edit an already-applied migration,
+Each migration is a numbered .sql file in the migrations directory
+(001_init.sql, 002_add_offers.sql, ...). Applied versions are recorded
+in the schema_migrations table — never edit an already-applied migration,
 add a new one instead. No down-migrations. A migration runs at most
 once, in a single transaction (its SQL plus the version insert are
 committed together or not at all).
+
+The directory is the package's own migrations/ by default; config.yaml's
+optional migrations_dir key (ADR 0007) can point elsewhere — ensure_db()
+resolves it and config validates it exists.
 """
 from __future__ import annotations
 
@@ -26,10 +30,10 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 logger = logging.getLogger("db")
 
 
-def _discover() -> list[tuple[int, str, Path]]:
+def _discover(migrations_dir: Path) -> list[tuple[int, str, Path]]:
     """(version, name, path) per migration file; duplicate versions are fatal."""
     found: dict[int, tuple[str, Path]] = {}
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+    for path in sorted(migrations_dir.glob("*.sql")):
         version_s, _, name = path.stem.partition("_")
         try:
             version = int(version_s)
@@ -41,8 +45,13 @@ def _discover() -> list[tuple[int, str, Path]]:
     return [(version, *found[version]) for version in sorted(found)]
 
 
-def apply_migrations(conn: sqlite3.Connection) -> None:
-    """Create schema_migrations and apply every pending migration in order."""
+def apply_migrations(
+    conn: sqlite3.Connection, migrations_dir: Path = MIGRATIONS_DIR
+) -> None:
+    """Create schema_migrations and apply every pending migration in order.
+
+    The directory defaults to the package's own migrations/; ensure_db()
+    passes the config-resolved one (config.yaml migrations_dir, ADR 0007)."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
         " version INTEGER PRIMARY KEY,"
@@ -51,7 +60,7 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
     )
     conn.commit()
     applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
-    for version, name, path in _discover():
+    for version, name, path in _discover(migrations_dir):
         if version in applied:
             continue
         sql = path.read_text(encoding="utf-8")
