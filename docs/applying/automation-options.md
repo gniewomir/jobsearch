@@ -37,7 +37,7 @@ Cell key: ✅ verified yes · ⚠️ likely/conditional (unverified final step) 
 | solid.jobs | ✅ | ✅ | ✅ | `externalPortalApplyLink` in the detail response (≡ `jsonLd.directApply:false`) — plain API data, no gate. |
 | it.pracuj.pl | ✅ | ✅ | ✅ | `applying.ats.formUrl` in the detail response (curl_cffi) — plain API data, no gate. (The *login wall* guards applying, not URL knowledge.) |
 | bulldogjob.pl | ✅ | ✅ | ✅ | `applyUrl` in the GraphQL listing data — zero extra requests, no gate. Don't fire `applyExternal` — it logs a click-through pointlessly. |
-| czyjesteldorado.pl | ⚠️ yes, but billed | ⚠️ yes, but billed | ⚠️ yes, but billed | The `/redirect/<uid>` server action resolves via plain HTTP — **no captcha** (10/10 live, browser UA required; bot-UA gate only affects the interstitial's auto-redirect). But each resolution is an **affiliate-billed click (150–250 PLN CPC)** with 429 backoff (~60 s). Never bulk-resolve; once per genuinely intended application only. |
+| czyjesteldorado.pl | ⚠️ yes, but billed | ⚠️ yes, but billed | ⚠️ yes, but billed | The `/redirect/<uid>` server action resolves via plain HTTP — **no captcha** (10/10 live, browser UA required; bot-UA gate only affects the interstitial's auto-redirect). But each resolution is an **affiliate-billed click** (`value` 150–250, `currency: PLN` — major-unit reading inferred, see eldorado recon) with 429 backoff (~60 s). Never bulk-resolve; once per genuinely intended application only. |
 
 Reading: on 5 of 7 boards the external target is free API data — Case B routing is fully automatable at zero cost today. nofluffjobs is the single board where even *reaching* the URL requires a real browser; czyjesteldorado is technically trivial but metered.
 

@@ -43,15 +43,15 @@ curl -sS 'https://czyjesteldorado.pl/redirect/<uid>' -X POST \
 - Second element of the payload is an optional `ctx` — base64url JSON analytics context (`clickSource`, `pageContext`, `position`, `campaignId`, …) parsed from the `?ctx=` query param; `null` works fine [live-verified + chunk JS verified].
 - Interstitial client behavior [live-verified from `/_next/static/chunks/app/redirect/[id]/page-67640ceaff6f81a4.js`]: auto-calls the action after ~2.7 s **only for non-bot userAgents** (UA parsed with a bot detector; bots get a static page and the manual "Przekierowanie nie działa? Kliknij tutaj" link is `pointer-events-none opacity-50`), then `window.location.href = redirectUrl` after a 300 ms beat. **The SSR HTML contains no external URL** — the action is the only source [live-verified].
 - `HTTP 429` → "Przekroczono limit żądań." + `retryAfterSeconds` ≈ 60 s [client JS live-verified; 10 spaced calls drew no 429].
-- ⚠️ **Every resolution is an affiliate-billed click** (`value` 150–250 PLN CPC observed in responses) [live-verified]. Never bulk-resolve — same warning as the scraping doc.
+- ⚠️ **Every resolution is an affiliate-billed click** (`value` 150–250 + `currency:"PLN"` observed in responses) [live-verified; **unit interpretation inferred**: major units (PLN) assumed from the `value`+`currency` payload convention + recruitment-CPC market plausibility — the groszy reading (1.50–2.50 PLN/click) is not excluded by the data itself (all observed values are round in either unit) and is only weakly implausible on rate grounds. The no-bulk-resolve rule holds under either reading]. Never bulk-resolve — same warning as the scraping doc.
 
 ### Destination classification (10 resolved offers, live 2026-12-08)
 
-| listing `source` | action `source` | destination | observed CPC | downstream reachability (plain curl GET) |
+| listing `source` | action `source` | destination | observed `value` (PLN — unit inferred, see ⚠️ above) | downstream reachability (plain curl GET) |
 |---|---|---|---|---|
-| `theprotocol.it` (5 offers: 496337, 496396, 496769, 496354, 496338) | `the_protocol2` | `theprotocol.it/szczegoly/praca/…` — the source board's own offer page | 150–180 PLN | **403** (theprotocol bot protection) |
-| `nofluffjobs.com` (3: 496895, 496509, 496050) | `no_fluff_jobs` | `nofluffjobs.com/job/…` | 250 PLN | 200 (Angular SSR page, own apply flow) |
-| `SOLID.Jobs` (2: 496287, 496456) | `solid_jobs` | `solid.jobs/o/<id>/eldorado` → 301 → `solid.jobs/offer/<id>/<slug>` | 150–200 PLN | 200 (own "Aplikuj" flow) |
+| `theprotocol.it` (5 offers: 496337, 496396, 496769, 496354, 496338) | `the_protocol2` | `theprotocol.it/szczegoly/praca/…` — the source board's own offer page | 150–180 | **403** (theprotocol bot protection) |
+| `nofluffjobs.com` (3: 496895, 496509, 496050) | `no_fluff_jobs` | `nofluffjobs.com/job/…` | 250 | 200 (Angular SSR page, own apply flow) |
+| `SOLID.Jobs` (2: 496287, 496456) | `solid_jobs` | `solid.jobs/o/<id>/eldorado` → 301 → `solid.jobs/offer/<id>/<slug>` | 150–200 | 200 (own "Aplikuj" flow) |
 
 - **Destination is ALWAYS the upstream source board's own offer page** — in the 10-offer sample: never a direct ATS (Greenhouse/Lever/Workable/SmartRecruiters/Recruitee/e-recruiter) and never a company careers page [live-verified]. Any further hop (board → ATS / company site) happens **on the upstream board**, outside this board's surface; per hard rule, downstream apply flows were only GET-inspected, never submitted.
 - `source` distribution: 30d sample 92/100 `theprotocol.it`, 4 `nofluffjobs.com`, 4 `SOLID.Jobs`; relevance sort p1–2 was NFJ-heavy (48/2). Rare direct-employer sources exist historically (scraping doc saw `source: "Allegro Sp. z o.o."`, job 494678, 2026-12-04) but **none in today's 150-offer sample**; their destinations are unverified [inferred: they also go through `/redirect` — every job object carries the same `url` shape].
@@ -69,7 +69,7 @@ curl -sS 'https://czyjesteldorado.pl/redirect/<uid>' -X POST \
 
 - czyjesteldorado.pl itself: plain curl works everywhere; Cloudflare present but inert; the redirect action accepts curl POST with a browser UA [live-verified].
 - The interstitial's **bot-UA gate** only disables the browser-side auto-redirect; the action endpoint itself does not check UA [live-verified — curl POSTs succeeded].
-- Hard costs of automation: each programmatic resolution (a) **registers a fake paid click** upstream (CPC 150–250 PLN) and (b) risks 429 (~60 s backoff). Budget: resolve **at most once per genuinely intended application**, or not at all — the human's browser resolves it naturally when they click.
+- Hard costs of automation: each programmatic resolution (a) **registers a fake paid click** upstream (`value` 150–250, unit inferred PLN) and (b) risks 429 (~60 s backoff). Budget: resolve **at most once per genuinely intended application**, or not at all — the human's browser resolves it naturally when they click.
 - Downstream boards diverge: `theprotocol.it` **403s plain curl**; `nofluffjobs.com` and `solid.jobs` return 200 to curl [live-verified]. Automating actual submission means automating three different upstream boards — each needs its own recon (separate missions).
 
 ## Automation verdict
@@ -102,7 +102,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' 'https://czyjesteldorado.pl/panel/reje
 
 ## Pitfalls (explicit)
 
-1. **Do not bulk-resolve `/redirect`** — affiliate-billed (150–250 PLN/click) + 429 rate limit (~60 s). This is the single most dangerous "automation" on this host. The interstitial bot-UA gate suggests the operator watches for non-human resolution.
+1. **Do not bulk-resolve `/redirect`** — affiliate-billed (`value` 150–250/click, unit inferred PLN) + 429 rate limit (~60 s). This is the single most dangerous "automation" on this host. The interstitial bot-UA gate suggests the operator watches for non-human resolution.
 2. **Do not synthesize the external URL from `slug`/`source`** — upstream paths differ from eldorado slugs; only the action reveals them.
 3. **`source` casing varies** (`SOLID.Jobs` vs internal `solid_jobs`) — the action response carries a *different* normalized source value than the listing field; don't string-match them against each other.
 4. **The panel is NOT an apply channel** — tempting UI strings ("aplikacje", "CV", "etapy rekrutacji") all refer to manual tracking of applications made elsewhere.
