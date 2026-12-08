@@ -17,15 +17,10 @@ from __future__ import annotations
 
 import re
 
-CANONICAL = frozenset({
-    "junior",
-    "mid",
-    "senior",
-    "lead",
-    "manager",
-    "head",
-    "executive",
-})
+# Re-exported from app.config so board modules keep using sen.CANONICAL.
+from app.config import CANONICAL
+
+__all__ = ["CANONICAL"]
 
 # Board/data aliases → canonical value (case-insensitive lookup keys).
 _DATA_TO_CANONICAL: dict[str, str] = {

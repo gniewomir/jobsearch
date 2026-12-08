@@ -1,11 +1,15 @@
 """Keyword-file parsing — config/AGENTS.md is the single source of truth
 for the syntax; every rule described there is enforced as a fatal error
 carrying `file:line` context, so a malformed config fails loudly at
-specification-construction time instead of silently passing offers.
+load time instead of silently passing offers.
 
 Line grammar (blank/# lines are skipped):
     value  = word | '"' anything '"'      # whitespace needs the quotes
     line   = value (('|' | ';') value)*   # '|' = OR, ';' = AND, never both
+
+Whole-word matching semantics (also per config/AGENTS.md) live here
+alongside the parser: a value matches when it appears as a whole word
+(whitespace/punctuation-delimited), case-insensitive.
 """
 from __future__ import annotations
 
@@ -15,24 +19,78 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
-from .base import _whole_word_search, contains_keyword
-
-CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
-
 ANY = "any"  # values joined with '|'
 ALL = "all"  # values joined with ';'
+
+
+def contains_keyword(text: str, keyword: str) -> bool:
+    """True when `keyword` occurs in `text` as a whole word, case-insensitive.
+
+    A match must be delimited by whitespace/punctuation (or the string
+    edges) on both sides, so "java" matches "Senior Java Developer" but
+    not "javascript". Underscore counts as a delimiter (it is
+    punctuation); letters/digits — Unicode-aware, Polish diacritics
+    included — do not.
+
+    Implementation: scans with a relaxed pattern (the literal plus the
+    right boundary only — it starts with the keyword literal, keeping
+    re's literal-prefix fast scan enabled, ~3.5x faster than scanning
+    with a leading lookbehind) and verifies the left boundary per
+    candidate, see _prepattern/_whole_word_search.
+    """
+    return _whole_word_search(_prepattern(keyword), text)
+
+
+@lru_cache(maxsize=None)
+def _prepattern(keyword: str) -> re.Pattern[str]:
+    """Relaxed whole-word pattern for one keyword: the literal plus the
+    right whole-word boundary, no left boundary — _whole_word_search
+    verifies it per candidate.
+
+    Starting with the literal (instead of the equivalent leading
+    lookbehind) keeps re's literal-prefix fast scan enabled; keywords
+    come only from the bounded keyword config files, so the cache
+    never grows without bound."""
+    return re.compile(rf"{re.escape(keyword)}(?![^\W_])", re.IGNORECASE)
+
+
+# a letter or a digit — exactly the chars [^\W_] that must NOT surround
+# a whole-word match (underscore does not count: it is a delimiter)
+_WORD_CHAR = re.compile(r"[^\W_]")
+
+
+def _whole_word_search(pattern: re.Pattern[str], text: str) -> bool:
+    """True when `pattern` — a relaxed _prepattern-style pattern (a
+    literal or an alternation of literals plus the right whole-word
+    boundary, IGNORECASE) — matches somewhere in `text` whose left
+    whole-word boundary also holds.
+
+    Every position a fully-guarded two-sided pattern would match at is
+    found by the relaxed scan (it drops guards only), and every
+    candidate found here is either genuinely whole-word (verified
+    against text[start - 1] with the very same word-character class)
+    or skipped, with the scan resuming one character later — no genuine
+    occurrence can start inside a skipped candidate's first position,
+    so nothing is missed."""
+    search = pattern.search
+    position = 0
+    while (match := search(text, position)) is not None:
+        start = match.start()
+        if start == 0 or _WORD_CHAR.fullmatch(text[start - 1]) is None:
+            return True
+        position = start + 1
+    return False
 
 
 @lru_cache(maxsize=None)
 def _any_pattern(values: tuple[str, ...]) -> re.Pattern[str]:
     """Relaxed alternation over all of a rule's values: any branch plus
-    the right whole-word boundary; _whole_word_search (base.py)
-    verifies the left boundary per candidate. A match here is exactly
-    "some value occurs whole-word" — at each position the engine
-    backtracks through branches until one fits its right boundary (so
-    'java' still never matches inside 'javascript'). The values come
-    from one parsed rule, so the cache stays bounded by the keyword
-    config files."""
+    the right whole-word boundary; _whole_word_search verifies the left
+    boundary per candidate. A match here is exactly "some value occurs
+    whole-word" — at each position the engine backtracks through
+    branches until one fits its right boundary (so 'java' still never
+    matches inside 'javascript'). The values come from one parsed
+    rule, so the cache stays bounded by the keyword config files."""
     branches = "|".join(re.escape(value) for value in values)
     return re.compile(rf"(?:{branches})(?![^\W_])", re.IGNORECASE)
 
@@ -53,13 +111,13 @@ class KeywordRule:
 
         Implementation note: `texts` are joined with "\\n" into one
         haystack and scanned once with precompiled relaxed patterns
-        (base.py) instead of once per value per text — matching is the
-        hot loop over every stored offer, so this matters. The join is
-        invisible to semantics: a keyword value cannot contain a
-        newline (values are single config-file lines) and "\\n" is a
-        word delimiter exactly like a string edge, so no match can span
-        two fields and the whole-word boundary check behaves at the
-        join as it does at string edges.
+        instead of once per value per text — matching is the hot loop
+        over every stored offer, so this matters. The join is invisible
+        to semantics: a keyword value cannot contain a newline (values
+        are single config-file lines) and "\\n" is a word delimiter
+        exactly like a string edge, so no match can span two fields and
+        the whole-word boundary check behaves at the join as it does at
+        string edges.
         """
         haystack = "\n".join(texts)
         if self.relation == ANY:

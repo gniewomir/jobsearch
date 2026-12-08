@@ -23,8 +23,9 @@ from html import escape
 from typing import AsyncIterator
 from urllib.parse import quote, urlencode
 
+from app.config import ensure_config
+
 from . import http
-from . import queries as search_queries
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
@@ -32,6 +33,15 @@ from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
 API_BASE = "https://massachusetts.pracuj.pl"
 LISTING_URL = API_BASE + "/jobOffers/listing/grouped"
 DETAIL_URL = API_BASE + "/offer/{job_id}/composed?languageCode=en"
+
+
+def _snap_pracuj_depth(days: int) -> int:
+    """Snap depth_days to pracuj's supported windows (1|3|7|14|30)."""
+    windows = (1, 3, 7, 14, 30)
+    for window in windows:
+        if days <= window:
+            return window
+    return 30
 
 _ROWS_PER_PAGE = 50
 _FIXED_PARAMS = [
@@ -58,7 +68,7 @@ class ItPracujPl(JobBoard):
     name = "it.pracuj.pl"
 
     def _queries(self, cfg, board_vocab: vocab.BoardVocab) -> list[list[tuple[str, str]]]:
-        depth = search_queries.snap_pracuj_depth(cfg.depth_days)
+        depth = _snap_pracuj_depth(cfg.depth_days)
         # Unrestricted technologies → one query without the itth facet.
         if cfg.technologies is None:
             tech_ids: list[str | None] = [None]
@@ -95,7 +105,7 @@ class ItPracujPl(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         for params in self._queries(cfg, board_vocab):
             async for offer in self._offers_for_query(params):

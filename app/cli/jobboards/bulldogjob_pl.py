@@ -19,7 +19,8 @@ import json
 from typing import AsyncIterator
 
 from . import http
-from . import queries as search_queries
+from app.config import ensure_config
+
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime
@@ -100,7 +101,7 @@ class BulldogJob(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         for filters in self._filters(cfg, board_vocab):
             async for offer in self._offers_for_query(filters):

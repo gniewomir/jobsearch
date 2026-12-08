@@ -24,7 +24,8 @@ from urllib.parse import unquote
 import httpx
 
 from . import http
-from . import queries as search_queries
+from app.config import ensure_config
+
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
@@ -192,7 +193,7 @@ class TheProtocolIt(JobBoard):
             return await http.cffi_get_json(url)
 
     async def offers(self):
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         for body in self._bodies(cfg, board_vocab):
             page_number = 1

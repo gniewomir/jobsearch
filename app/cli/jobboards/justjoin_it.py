@@ -28,7 +28,8 @@ from __future__ import annotations
 from typing import AsyncIterator
 from urllib.parse import urlencode
 
-from . import queries as search_queries
+from app.config import ensure_config
+
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime
@@ -38,6 +39,13 @@ _API_OFFERS = "https://justjoin.it/api/candidate-api/offers"
 _OFFER_DETAIL_URL = "https://justjoin.it/api/candidate-api/offers/{slug}"
 _OFFER_URL = "https://justjoin.it/job-offer/{slug}"
 _PAGE_SIZE = 100
+
+
+def _justjoin_published_since_days(days: int) -> int:
+    """Widen justjoin's first-publication window so renewed-old offers
+    the consumer accepts are not lost (ADR 0002). Cap at 90 (API max
+    for the publishedSinceDays facet buckets; API accepts 1..90)."""
+    return min(90, max(1, days * 2))
 
 _STACK_GROUPS = frozenset({"tech_tools", "tech_skills", None})
 
@@ -114,7 +122,7 @@ class JustJoinIt(JobBoard):
             levels = sen.expand(list(cfg.seniority), sen.JUSTJOIN_VALUES)
             for value in sen.unmappable(list(cfg.seniority), sen.JUSTJOIN_VALUES):
                 vocab.warn_skip(self.name, "seniority", value)
-        published = str(search_queries.justjoin_published_since_days(cfg.depth_days))
+        published = str(_justjoin_published_since_days(cfg.depth_days))
         # Unrestricted technologies → one query without the categories facet.
         if cfg.technologies is None:
             categories: list[str | None] = [None]
@@ -155,7 +163,7 @@ class JustJoinIt(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         for params in self._queries(cfg, board_vocab):
             offset = 0

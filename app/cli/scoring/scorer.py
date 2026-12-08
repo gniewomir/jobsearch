@@ -1,12 +1,15 @@
 """Offer scoring — vote_up keywords up, vote_down keywords down.
 
-Each vote_up.txt/vote_down.txt line is one scoring rule (syntax and
-matching semantics per config/AGENTS.md, parsed by app.cli.filter.rules): a
+Each vote_up/vote_down keyword line is one scoring rule (syntax and
+matching semantics per config/AGENTS.md, parsed by app.config): a
 line that matches the offer text adds +1 (vote_up) or -1 (vote_down), and a
 line counts once no matter how many of its values appear. The scanned
 text scope is the filter package's scope (position name, company name
 and every technology) plus the offer description (markdown by scoring
 time — descriptions are normalized before they are stored).
+
+Parsed keyword rules come from app.config (ADR 0006): constructors
+accept optional rule tuples and default via ensure_config().
 
 Scoring runs over stored offers after every scraping run, so a change
 to the keyword files propagates to offers from earlier runs too;
@@ -23,14 +26,9 @@ renewal date get no recency component.
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 from typing import Callable, Protocol
 
-from app.cli.filter import KeywordRule, parse_keyword_file
-from app.cli.filter.rules import CONFIG_DIR
-
-VOTE_UP = CONFIG_DIR / "vote_up.txt"
-VOTE_DOWN = CONFIG_DIR / "vote_down.txt"
+from app.config import KeywordRule, ensure_config
 
 # recency component: +7 for an offer published (or renewed) today,
 # -1 per calendar day since publication
@@ -89,14 +87,18 @@ class ScoreCalculator:
 
     def __init__(
         self,
-        vote_up_path: Path | None = None,
-        vote_down_path: Path | None = None,
+        vote_up_rules: tuple[KeywordRule, ...] | None = None,
+        vote_down_rules: tuple[KeywordRule, ...] | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
-        self.vote_up_path = vote_up_path if vote_up_path is not None else VOTE_UP
-        self.vote_down_path = vote_down_path if vote_down_path is not None else VOTE_DOWN
-        self.vote_up_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.vote_up_path)
-        self.vote_down_rules: tuple[KeywordRule, ...] = parse_keyword_file(self.vote_down_path)
+        if vote_up_rules is None or vote_down_rules is None:
+            cfg = ensure_config()
+            if vote_up_rules is None:
+                vote_up_rules = cfg.vote_up
+            if vote_down_rules is None:
+                vote_down_rules = cfg.vote_down
+        self.vote_up_rules: tuple[KeywordRule, ...] = vote_up_rules
+        self.vote_down_rules: tuple[KeywordRule, ...] = vote_down_rules
         # clock for recency scoring, injectable for deterministic tests
         self.now = now if now is not None else datetime.now
 

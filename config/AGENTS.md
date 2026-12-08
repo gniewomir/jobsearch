@@ -1,5 +1,11 @@
 # Correct configuration syntax and intended meaning - not behaviour of consumers 
 
+## Missing vs malformed (ADR 0006)
+* a missing config file is created by copying the corresponding template from
+  config/example/ (idempotent; existing files are never touched) and a warning
+  is emitted — ingestion goes through app.config.ensure_config()
+* a malformed config file is a fatal error
+
 ## blacklist.txt, vote_up.txt, vote_down.txt 
 * lines starting with # are comments and should be ignored 
 * empty lines should be ignored 

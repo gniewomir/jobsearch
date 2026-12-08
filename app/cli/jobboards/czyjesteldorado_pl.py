@@ -25,7 +25,8 @@ from typing import AsyncIterator
 from urllib.parse import urlencode
 
 from . import http
-from . import queries as search_queries
+from app.config import ensure_config
+
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_epoch
@@ -291,7 +292,7 @@ class CzyJestEldorado(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         for search_url in self._search_urls(cfg, board_vocab):
             async for offer in self._offers_for_query(search_url):

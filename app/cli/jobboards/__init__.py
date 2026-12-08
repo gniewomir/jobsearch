@@ -1,8 +1,9 @@
 """Job board modules — one deep module per board, shared minimal interface.
 
 BOARDS lists every board the consumer should scrape. Each board
-generates its queries from the canonical config/config.yaml
-(ADR 0002; see queries.py) and is instantiated by the consumer.
+generates its queries from the canonical search config via
+ensure_config().search (ADR 0002, ADR 0006) and is instantiated by
+the consumer.
 """
 from .base import JobBoard, JobOffer
 from .bulldogjob_pl import BulldogJob

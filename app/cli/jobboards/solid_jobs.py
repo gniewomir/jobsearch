@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from typing import AsyncIterator
 
 from . import http
-from . import queries as search_queries
+from app.config import ensure_config
+
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime
@@ -112,7 +113,7 @@ class SolidJobs(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         listing = await http.http_get_json(
             _API_LIST_URL, headers=_LIST_HEADERS,

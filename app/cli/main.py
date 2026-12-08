@@ -72,7 +72,7 @@ from app.cli.filter import (
 )
 from app.cli.jobboards import BOARDS, JobBoard, JobOffer
 from app.cli.jobboards.http import aclose as aclose_http_clients
-from app.cli.jobboards.queries import get as get_search_config
+from app.config import ensure_config
 from app.log import get_logger
 from app.cli.scoring import ScoreCalculator
 
@@ -107,10 +107,10 @@ def pipeline_command() -> None:
         """Today's date in Europe/Warsaw."""
         return datetime.now(WARSAW).date()
 
-    # Fail fast on a malformed config.yaml before any HTTP work.
-    config = get_search_config()
+    # Fail fast on a malformed config before any HTTP work.
+    config = ensure_config()
     end = today()
-    start = end - timedelta(days=config.depth_days - 1)
+    start = end - timedelta(days=config.search.depth_days - 1)
     asyncio.run(run_pipeline(start, end))
 
 @app.command(name="cache-clear")

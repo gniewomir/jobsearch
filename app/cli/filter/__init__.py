@@ -1,12 +1,11 @@
-"""Offer-filtering specifications — one class per keyword config file.
+"""Offer-filtering specifications — one class per keyword config section.
 
 Each specification is an acceptance criterion: `is_satisfied_by(offer)`
 is True ⇔ the offer passes that filter, so the consumer combines them
-with `all()`. Config syntax lives in config/AGENTS.md, package contract
-in AGENTS.md; syntax violations fail fatally at construction time.
+with `all()`. Keyword rules come from app.config (ADR 0006); config
+syntax lives in config/AGENTS.md, package contract in AGENTS.md.
 """
-from .base import KeywordSpec, TextualOffer, contains_keyword, offer_texts
-from .rules import KeywordRule, parse_keyword_file
+from .base import KeywordSpec, TextualOffer, offer_texts
 from .specs import (
     BlacklistCompany,
     BlacklistTech,
@@ -19,12 +18,9 @@ __all__ = [
     "BlacklistCompany",
     "BlacklistTech",
     "BlacklistTitle",
-    "KeywordRule",
     "KeywordSpec",
     "Seniority",
     "TextualOffer",
     "Whitelist",
-    "contains_keyword",
     "offer_texts",
-    "parse_keyword_file",
 ]

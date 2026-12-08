@@ -26,7 +26,8 @@ from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator
 
 from . import http
-from . import queries as search_queries
+from app.config import ensure_config
+
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_epoch_ms
@@ -98,7 +99,7 @@ class NoFluffJobs(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = search_queries.get()
+        cfg = ensure_config().search
         board_vocab = await vocab.for_host(self.name)
         cutoff = datetime.now(timezone.utc) - timedelta(days=cfg.depth_days)
         for raw_search in self._raw_searches(cfg, board_vocab):
