@@ -19,7 +19,9 @@ Offers are streamed into the database as they arrive (ADR 0004):
   HTML or markdown, never full pages; ATX headings, no escaping of
   literal * and _) — then the offer is upserted immediately
 * deduplication is the database's UNIQUE (company_slug, position_slug)
-  upsert (slugify below is the identity form): new rows enter as status
+  upsert (slugify below is the identity form, minus Polish legal-form
+  suffixes on the company side — company_slug below): new rows enter as
+  status
   'found'; re-encounters refresh scrape data (most recent encounter
   wins) but keep their user-curated status
   (shortlisted/applied/rejected); urls accumulate via INSERT OR IGNORE
@@ -133,6 +135,42 @@ def slugify(text: str) -> str:
     ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return _NON_ALNUM.sub("-", ascii_only.casefold()).strip("-")
 
+# Polish legal-form suffixes as they appear in slugs, longest first so a
+# longer form is matched before its own shorter suffix ("-sp-z-o-o"
+# would otherwise hide "-sp-z-o-o-sp-k", "-spolka-komandytowa" the
+# full "...-spolka-komandytowa" compound). Stripping them makes "Foo
+# Sp. z o.o." and "Foo S.A." the same company to the upsert.
+_COMPANY_SLUG_SUFFIXES = (
+    "-spolka-z-ograniczona-odpowiedzialnoscia-spolka-komandytowa",
+    "-spolka-z-ograniczona-odpowiedzialnoscia",
+    "-spolka-komandytowa",
+    "-spolka-akcyjna",
+    "-sp-z-o-o-sp-k",
+    "-sp-z-o-o",
+    "-sp-k",
+    "-s-k-a",
+    "-s-a",
+)
+
+
+def company_slug(name: str) -> str:
+    """slugify with Polish legal-form suffixes stripped.
+
+    Boards spell the same company variously ("Foo Sp. z o.o.", "Foo
+    S.A."), so the bare slug would split it into two upsert identities.
+    Suffixes are stripped repeatedly (longest first) to also catch
+    stacked forms like "Foo Sp. z o.o. Sp.k."; a slug that is nothing
+    but a suffix is kept as-is so it never collapses to "".
+    """
+    slug = slugify(name)
+    while True:
+        for suffix in _COMPANY_SLUG_SUFFIXES:
+            if slug.endswith(suffix) and slug != suffix:
+                slug = slug[: -len(suffix)]
+                break
+        else:
+            return slug
+
 
 def offer_record(offer: JobOffer) -> OfferRecord:
     """A scraped offer as a fresh database record ('found').
@@ -140,11 +178,14 @@ def offer_record(offer: JobOffer) -> OfferRecord:
     Lives here, not on OfferRecord: app/db imports nothing from its
     consumers, so pipeline DTO → record conversion is the consumer's
     job (ADR 0003). Dedup is the database upsert on
-    (company_slug, position_slug); urls starts as this encounter's
+    (company_slug, position_slug) — company_slug is slugify with the
+    Polish legal-form suffixes stripped (company_slug above), so the
+    same company's board-specific spellings land on one identity;
+    urls starts as this encounter's
     single url and accumulates across encounters via INSERT OR IGNORE.
     """
     return OfferRecord(
-        company_slug=slugify(offer.company_name),
+        company_slug=company_slug(offer.company_name),
         position_slug=slugify(offer.position_name),
         job_id=offer.job_id,
         jobboard_name=offer.jobboard_name,
