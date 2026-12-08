@@ -15,7 +15,7 @@ The listing payload already carries everything needed per job — title,
 company, keywords, `postedAt` epoch and the full description — so no
 per-offer requests are made (one exception: enrichment-lag fallback to
 /praca/<id>-<slug>). No renewal timestamp exists, so renewed_at is
-always None. See docs/hosts/czyjesteldorado.pl.md.
+always None. See docs/scraping/czyjesteldorado.pl.md.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ _FLIGHT_CHUNK_RE = re.compile(r"self\.__next_f\.push\((\[.*?\])\)</script>", re.
 _JOB_START_RE = re.compile(r'\{"id":\d+,"uid"')
 # Flight T row carrying a chunked string: "<rowid>:T<hexbytecount>,<bytes>".
 # Rowids and byte counts are hex and short; the 30-char window is the
-# doc's verified recipe (docs/hosts/czyjesteldorado.pl.md).
+# doc's verified recipe (docs/scraping/czyjesteldorado.pl.md).
 _T_ROW_RE = re.compile(rb"([0-9a-f]+):T([0-9a-f]+),")
 # A "$<hex>" string reference into the T rows (rowid length 1-6).
 _TEXT_REF_RE = re.compile(r"\$[0-9a-f]{1,6}")
@@ -336,7 +336,7 @@ class CzyJestEldorado(JobBoard):
         offers can briefly appear in the listing with empty description
         sections while their own /praca/<id>-<slug> page already carries
         the full text (byte-identical fields, same parser — see
-        docs/hosts/czyjesteldorado.pl.md)."""
+        docs/scraping/czyjesteldorado.pl.md)."""
         text = _compose_description(job.get("description") or {})
         if text:
             return text

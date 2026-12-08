@@ -14,7 +14,7 @@ Queries are generated from the canonical search config (ADR 0002):
 * GET /offer/{offerId}/composed?languageCode=en — full offer detail
   (TLS-fingerprint-gated; curl_cffi Chrome impersonation).
 
-See docs/hosts/it.pracuj.pl.md for verified endpoints and field mappings.
+See docs/scraping/it.pracuj.pl.md for verified endpoints and field mappings.
 """
 from __future__ import annotations
 

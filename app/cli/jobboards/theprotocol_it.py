@@ -2,7 +2,7 @@
 
 The public site sits behind a Cloudflare JS challenge, but the real
 backend lives on the unchallenged `apus-api.theprotocol.it` host
-(see docs/hosts/theprotocol.it.md):
+(see docs/scraping/theprotocol.it.md):
 
 * listings come from `POST /offers/_search?pageNumber=N&pageSize=50`
   with a JSON filter body generated from the canonical search config

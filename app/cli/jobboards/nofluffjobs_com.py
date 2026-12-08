@@ -16,7 +16,7 @@ stops when that composite falls outside depth_days. The listing carries
 dates but no description and only a 3-item tech preview, so stack +
 description share one detail fetch on /api/posting/{url} per offer.
 
-Pitfalls (docs/hosts/nofluffjobs.com.md):
+Pitfalls (docs/scraping/nofluffjobs.com.md):
 * `salaryCurrency=PLN&salaryPeriod=MONTH` query params are required.
 * Identity comes from the listing `url` slug, NOT a slugified `id`.
 """

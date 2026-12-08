@@ -11,7 +11,7 @@ the city/Remote pair into one all-locations filter.
 
 The public GraphQL endpoint returns every JobOffer field per listing
 node — including publishedAt and description — so no per-offer fetches
-are needed. See docs/hosts/bulldogjob.pl.md.
+are needed. See docs/scraping/bulldogjob.pl.md.
 """
 from __future__ import annotations
 

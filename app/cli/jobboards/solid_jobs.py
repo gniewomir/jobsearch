@@ -11,7 +11,7 @@ unset drops its predicate entirely (all locations / any technology /
 any level).
 
 The listing carries identity, dates and the technology stack, but no
-description — each offer gets one detail fetch. See docs/hosts/solid.jobs.md.
+description — each offer gets one detail fetch. See docs/scraping/solid.jobs.md.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _DETAILS_URL = "https://solid.jobs/api/offers/{id}/{slug}"
 _DETAILS_HEADERS = {"Accept": "application/vnd.solidjobs.jobofferdetails+json"}
 
 # Verified URL→data remotePossible mapping from the site's JS bundle
-# (docs/hosts/solid.jobs.md, 2026-12-06 recon). Corrects the earlier
+# (docs/scraping/solid.jobs.md, 2026-12-06 recon). Corrects the earlier
 # incomplete table that omitted "Stacjonarnie lub zdalnie" from Zdalnie
 # and misplaced it under Stacjonarnie.
 _REMOTE_URL_TO_API = {

@@ -1,6 +1,6 @@
 # Canonical search definition — board-agnostic. Each board module
 # resolves these values against its own live vocabularies and
-# generates its queries (docs/hosts/*.md, "Query construction &
+# generates its queries (docs/scraping/*.md, "Query construction &
 # value enumeration"). Malformed file or unknown values are fatal.
 #
 # Every criterion key is OPTIONAL — a key left unset (or null) means
