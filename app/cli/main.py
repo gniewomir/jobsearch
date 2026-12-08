@@ -53,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 import unicodedata
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -73,8 +74,8 @@ from app.cli.filter import (
     Whitelist,
 )
 from app.cli.jobboards import BOARDS, JobBoard, JobOffer
-from app.cli.jobboards.http import aclose as aclose_http_clients
-from app.config import ensure_config
+from app.cli.jobboards.http import HttpClient
+from app.config import Config, SearchConfig, ensure_config
 from app.log import get_logger
 from app.cli.scoring import ScoreCalculator
 
@@ -101,6 +102,15 @@ def root() -> None:
     """Job board scraping pipeline."""
 
 
+def open_db(config: Config) -> sqlite3.Connection:
+    """The database behind one config snapshot — composition-root helper.
+
+    ensure_db takes the config.yaml path keys as required parameters
+    (ADR 0007, split-brain guard), so every open goes through the
+    snapshot taken at the entry point."""
+    return ensure_db(config.search.database_path, config.search.migrations_dir)
+
+
 @app.command(name="pipeline")
 def pipeline_command() -> None:
     """Scrape offers from the target period into the database."""
@@ -109,16 +119,20 @@ def pipeline_command() -> None:
         """Today's date in Europe/Warsaw."""
         return datetime.now(WARSAW).date()
 
-    # Fail fast on a malformed config before any HTTP work.
+    # Fail fast on a malformed config before any HTTP work. This is the
+    # composition root (ADR 0007): config is ingested once here and
+    # injected into everything below — the whole run scrapes, filters
+    # and scores under one immutable snapshot.
     config = ensure_config()
     end = today()
     start = end - timedelta(days=config.search.depth_days - 1)
-    asyncio.run(run_pipeline(start, end))
+    asyncio.run(run_pipeline(config, start, end))
 
 @app.command(name="cache-clear")
 def cache_clear_command() -> None:
     """Delete all cached HTTP responses."""
-    with closing(ensure_db()) as conn:
+    config = ensure_config()
+    with closing(open_db(config)) as conn:
         removed = HttpCacheRepository(conn).clear()
     log.log(f"removed {removed} cached http responses")
 
@@ -298,6 +312,8 @@ def is_outside_target_period(offer: JobOffer, start: date, end: date) -> bool:
 
 async def scrape_and_ingest_board(
     board_cls: type[JobBoard],
+    search: SearchConfig,
+    http: HttpClient,
     start: date,
     end: date,
     specs: list[KeywordSpec | Seniority],
@@ -305,9 +321,9 @@ async def scrape_and_ingest_board(
 ) -> int:
     """Scrape one board: filter, normalize, upsert each accepted
     offer immediately. Returns how many offers were ingested.
-    Concurrent boards share the repository; sqlite3 is
-    serialized on this single thread (ADR 0001)."""
-    board = board_cls()
+    Concurrent boards share the repository and the HTTP client;
+    sqlite3 is serialized on this single thread (ADR 0001)."""
+    board = board_cls(search, http)
     ingested = 0
 
     async for offer in board.offers():
@@ -322,24 +338,30 @@ async def scrape_and_ingest_board(
     log.log(f"[{board.name}] done — ingested {ingested}")
     return ingested
 
-async def run_pipeline(start: date, end: date) -> int:
+async def run_pipeline(config: Config, start: date, end: date) -> int:
     # Keyword specs are re-appliable to stored offers (base.py
     # TextualOffer) — the re-filter below needs that. Seniority is
     # scrape-time-only (offer.seniority is not persisted), so it never
-    # takes part in it.
+    # takes part in it. All of them are built from the run's one
+    # immutable config snapshot (ADR 0007), so a mid-run config edit
+    # can never half-apply.
     keyword_specs = [
-        BlacklistTitle(),
-        BlacklistCompany(),
-        BlacklistTech(),
-        Whitelist(),
+        BlacklistTitle(config.blacklist_title),
+        BlacklistCompany(config.blacklist_company),
+        BlacklistTech(config.blacklist_tech),
+        Whitelist(config.whitelist),
     ]
-    specs = [*keyword_specs, Seniority()]
+    specs = [*keyword_specs, Seniority(config.search.seniority)]
 
-    # Ingestion connection spans the whole run (ADR 0004): each
-    # accepted offer is upserted as it arrives so a crash keeps
-    # partials. The HTTP cache holds its own connection; WAL + busy
-    # timeout make the two coexist on one thread.
-    with closing(ensure_db()) as conn:
+    # Two connections to one database (ADR 0004 keeps ingestion
+    # crash-resilient; WAL + busy timeout make them coexist on one
+    # thread — ADR 0001): the offers connection spans the whole run,
+    # and the cache connection lives inside the run's HttpClient —
+    # one instance owns the whole request machinery (response cache,
+    # per-host pacing, both transports; ADR 0007) and is injected
+    # into the boards, so there is no module-level HTTP state.
+    with closing(open_db(config)) as cache_conn, closing(open_db(config)) as conn:
+        http = HttpClient(HttpCacheRepository(cache_conn))
         offer_repository = OfferRepository(conn)
         # scrape, filter, normalize and upsert — all boards
         # concurrently on one thread (asyncio, docs/adr/0001). A
@@ -350,7 +372,7 @@ async def run_pipeline(start: date, end: date) -> int:
             counts = await asyncio.gather(
                 *(
                     scrape_and_ingest_board(
-                        board_cls, start, end, specs, offer_repository
+                        board_cls, config.search, http, start, end, specs, offer_repository
                     )
                     for board_cls in BOARDS
                 )
@@ -362,12 +384,15 @@ async def run_pipeline(start: date, end: date) -> int:
             # http): one long-lived client per host, kept alive across the
             # run so the TCP/TLS handshake is paid once per host instead
             # of once per request.
-            await aclose_http_clients()
+            await http.aclose()
+            # (the cache connection closes with the run, via the
+            # closing() above — the client never owns it)
 
             # Re-score and re-filter every offer in the database with
-            # the current keyword files — not just this run's — so
-            # config changes propagate to offers scraped by earlier
-            # runs. Lives in the finally on purpose (ADR 0005): even a
+            # this run's keyword snapshot — not just this run's
+            # offers — so config changes propagate to offers scraped
+            # by earlier runs. Lives in the finally on purpose
+            # (ADR 0005): even a
             # crashed run leaves every offer committed so far — this
             # partial run's included — scored and filtered under the
             # current rules, completing ADR 0004's crash resilience.
@@ -382,7 +407,7 @@ async def run_pipeline(start: date, end: date) -> int:
             # replace (mask) the board failure that caused the crash.
             try:
                 recompute_score, recompute_passes = recompute_callables(
-                    ScoreCalculator(), keyword_specs
+                    ScoreCalculator(config.vote_up, config.vote_down), keyword_specs
                 )
                 offer_repository.recompute_derived_data(
                     recompute_score, recompute_passes

@@ -8,8 +8,9 @@ text scope is the filter package's scope (position name, company name
 and every technology) plus the offer description (markdown by scoring
 time — descriptions are normalized before they are stored).
 
-Parsed keyword rules come from app.config (ADR 0006): constructors
-accept optional rule tuples and default via ensure_config().
+Parsed keyword rules are injected at construction (ADR 0007): the
+pipeline passes the tuples from ensure_config()'s Config DTO
+(ADR 0006).
 
 Scoring runs over stored offers after every scraping run, so a change
 to the keyword files propagates to offers from earlier runs too;
@@ -28,7 +29,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, Protocol
 
-from app.config import KeywordRule, ensure_config
+from app.config import KeywordRule
 
 # recency component: +7 for an offer published (or renewed) today,
 # -1 per calendar day since publication
@@ -87,16 +88,13 @@ class ScoreCalculator:
 
     def __init__(
         self,
-        vote_up_rules: tuple[KeywordRule, ...] | None = None,
-        vote_down_rules: tuple[KeywordRule, ...] | None = None,
+        vote_up_rules: tuple[KeywordRule, ...],
+        vote_down_rules: tuple[KeywordRule, ...],
         now: Callable[[], datetime] | None = None,
     ) -> None:
-        if vote_up_rules is None or vote_down_rules is None:
-            cfg = ensure_config()
-            if vote_up_rules is None:
-                vote_up_rules = cfg.vote_up
-            if vote_down_rules is None:
-                vote_down_rules = cfg.vote_down
+        # Rules are injected (ADR 0007) — the calculator carries no
+        # config access; the clock stays separately injectable for
+        # deterministic tests.
         self.vote_up_rules: tuple[KeywordRule, ...] = vote_up_rules
         self.vote_down_rules: tuple[KeywordRule, ...] = vote_down_rules
         # clock for recency scoring, injectable for deterministic tests

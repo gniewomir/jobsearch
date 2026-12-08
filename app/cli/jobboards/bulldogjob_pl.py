@@ -18,9 +18,7 @@ from __future__ import annotations
 import json
 from typing import AsyncIterator
 
-from . import http
-from app.config import ensure_config
-
+from .http import LISTINGS_TTL
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime
@@ -101,8 +99,8 @@ class BulldogJob(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
         for filters in self._filters(cfg, board_vocab):
             async for offer in self._offers_for_query(filters):
                 yield offer
@@ -113,7 +111,7 @@ class BulldogJob(JobBoard):
         seen: set[str] = set()
         page = 1
         while True:
-            response = await http.http_post_json(
+            response = await self.http.post_json(
                 GRAPHQL_URL,
                 {
                     "query": _SEARCH_JOBS_QUERY.format(
@@ -123,7 +121,7 @@ class BulldogJob(JobBoard):
                     ),
                     "variables": {"l": "pl"},
                 },
-                ttl=http.LISTINGS_TTL,
+                ttl=LISTINGS_TTL,
             )
             search = response.get("data", {}).get("searchJobs")
             if search is None:

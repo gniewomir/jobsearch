@@ -23,9 +23,7 @@ from html import escape
 from typing import AsyncIterator
 from urllib.parse import quote, urlencode
 
-from app.config import ensure_config
-
-from . import http
+from .http import LISTINGS_TTL
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
@@ -105,8 +103,8 @@ class ItPracujPl(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
         for params in self._queries(cfg, board_vocab):
             async for offer in self._offers_for_query(params):
                 yield offer
@@ -117,9 +115,9 @@ class ItPracujPl(JobBoard):
         page = 1
         while True:
             query = params + [("pn", str(page))] + _FIXED_PARAMS
-            listing = await http.http_get_json(
+            listing = await self.http.get_json(
                 f"{LISTING_URL}?{urlencode(query, quote_via=quote)}",
-                ttl=http.LISTINGS_TTL,
+                ttl=LISTINGS_TTL,
             )
             groups = listing.get("groupedOffers") or []
             if not groups:
@@ -178,9 +176,8 @@ class ItPracujPl(JobBoard):
         match = _OFFER_ID_RE.search(offer.get("offerAbsoluteUri") or "")
         return match.group(1) if match else None
 
-    @staticmethod
-    async def _detail(job_id: str) -> dict:
-        return await http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
+    async def _detail(self, job_id: str) -> dict:
+        return await self.http.cffi_get_json(DETAIL_URL.format(job_id=job_id))
 
     @staticmethod
     def _technology_stack(detail: dict) -> list[str]:

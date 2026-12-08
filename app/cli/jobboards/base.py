@@ -15,7 +15,12 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import AsyncIterator
+from typing import TYPE_CHECKING, AsyncIterator
+
+from app.config import SearchConfig
+
+if TYPE_CHECKING:
+    from app.cli.jobboards.http import HttpClient
 
 
 @dataclass(frozen=True)
@@ -45,12 +50,24 @@ class JobBoard(ABC):
     """A scrapeable job board.
 
     Contract:
+    * the canonical search definition and the run's HTTP client arrive
+      by constructor injection (ADR 0007) — the consumer (app/cli/main.py)
+      ingests config once via ensure_config() (ADR 0006), builds one
+      HttpClient per run and hands every board both; boards never read
+      config or touch module-level HTTP state themselves
     * offers() is a lazy async generator: HTTP requests happen as the
       consumer pulls offers (`async for`), so breaking out of the loop
       stops the scraping.
     """
 
     name: str = "unnamed"
+
+    def __init__(self, search: SearchConfig, http: "HttpClient") -> None:
+        # The query-generating search definition (ADR 0002) and the
+        # run's request machinery — injected, so one run scrapes under
+        # one immutable config snapshot and one owned client.
+        self.search = search
+        self.http = http
 
     @abstractmethod
     def offers(self) -> AsyncIterator[JobOffer]:

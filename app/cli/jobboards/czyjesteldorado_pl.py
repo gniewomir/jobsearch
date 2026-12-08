@@ -24,9 +24,7 @@ import re
 from typing import AsyncIterator
 from urllib.parse import urlencode
 
-from . import http
-from app.config import ensure_config
-
+from .http import LISTINGS_TTL
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_epoch
@@ -292,8 +290,8 @@ class CzyJestEldorado(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
         for search_url in self._search_urls(cfg, board_vocab):
             async for offer in self._offers_for_query(search_url):
                 yield offer
@@ -302,8 +300,8 @@ class CzyJestEldorado(JobBoard):
         page = 1
         while True:
             sep = "&" if "?" in search_url else "?"
-            html = (await http.http_get(
-                f"{search_url}{sep}page={page}", ttl=http.LISTINGS_TTL,
+            html = (await self.http.get(
+                f"{search_url}{sep}page={page}", ttl=LISTINGS_TTL,
             )).decode("utf-8")
             payload = _flight_payload(html)
             jobs = _job_objects(payload)
@@ -342,7 +340,7 @@ class CzyJestEldorado(JobBoard):
         text = _compose_description(job.get("description") or {})
         if text:
             return text
-        html = (await http.http_get(url)).decode("utf-8")
+        html = (await self.http.get(url)).decode("utf-8")
         payload = _flight_payload(html)
         jobs = _job_objects(payload)
         if not jobs:

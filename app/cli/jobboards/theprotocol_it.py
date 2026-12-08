@@ -23,9 +23,7 @@ from urllib.parse import unquote
 
 import httpx
 
-from . import http
-from app.config import ensure_config
-
+from .http import LISTINGS_TTL
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime, render_section_model
@@ -91,13 +89,14 @@ def _empty_body() -> dict:
 class TheProtocolIt(JobBoard):
     name = "theprotocol.it"
 
-    def __init__(self):
+    def __init__(self, search, http):
+        super().__init__(search, http)
         self._cookie: str | None = None
         self._xsrf_token: str | None = None
 
     async def _refresh_csrf(self) -> None:
         """GET /csrf-token and remember the antiforgery pair."""
-        _, headers = await http.http_get_with_headers(CSRF_URL)
+        _, headers = await self.http.get_with_headers(CSRF_URL)
         cookies = {}
         for set_cookie in headers.get_list("Set-Cookie"):
             first = set_cookie.split(";", 1)[0]
@@ -166,35 +165,34 @@ class TheProtocolIt(JobBoard):
         if self._cookie is None:
             await self._refresh_csrf()
         try:
-            return await http.http_post_json(
+            return await self.http.post_json(
                 url, body, headers=self._search_headers(),
-                ttl=http.LISTINGS_TTL,
+                ttl=LISTINGS_TTL,
             )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 401:
                 raise
             await self._refresh_csrf()
-            return await http.http_post_json(
+            return await self.http.post_json(
                 url, body, headers=self._search_headers(),
-                ttl=http.LISTINGS_TTL,
+                ttl=LISTINGS_TTL,
             )
 
-    @staticmethod
-    async def _offer_detail(offer_id: str) -> dict:
+    async def _offer_detail(self, offer_id: str) -> dict:
         url = OFFER_URL_TEMPLATE.format(offer_id)
         try:
-            return await http.http_get_json(url)
+            return await self.http.get_json(url)
         except httpx.HTTPStatusError as exc:
             if (
                 exc.response.status_code != 403
                 or b"error code: 1010" not in exc.response.content
             ):
                 raise
-            return await http.cffi_get_json(url)
+            return await self.http.cffi_get_json(url)
 
     async def offers(self):
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
         for body in self._bodies(cfg, board_vocab):
             page_number = 1
             while True:
@@ -208,9 +206,8 @@ class TheProtocolIt(JobBoard):
                     break
                 page_number += 1
 
-    @classmethod
-    async def _to_job_offer(cls, listing: dict) -> JobOffer:
-        detail = await cls._offer_detail(listing["id"])
+    async def _to_job_offer(self, listing: dict) -> JobOffer:
+        detail = await self._offer_detail(listing["id"])
         technologies = detail.get("technologies") or {}
         technology_stack = [
             entry["name"]
@@ -242,7 +239,7 @@ class TheProtocolIt(JobBoard):
                     level_names.append(str(name))
         return JobOffer(
             job_id=listing["id"],
-            jobboard_name=cls.name,
+            jobboard_name=self.name,
             position_name=listing["title"],
             company_name=listing["employer"],
             url=SITE_URL_TEMPLATE.format(listing["offerUrlName"]),
@@ -250,7 +247,7 @@ class TheProtocolIt(JobBoard):
             renewed_at=renewed_at,
             technology_stack=technology_stack,
             seniority=sen.normalize_many(level_names),
-            description=cls._description(detail),
+            description=self._description(detail),
         )
 
     @staticmethod

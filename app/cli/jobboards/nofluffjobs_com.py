@@ -25,9 +25,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator
 
-from . import http
-from app.config import ensure_config
-
+from .http import LISTINGS_TTL
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_epoch_ms
@@ -99,8 +97,8 @@ class NoFluffJobs(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
         cutoff = datetime.now(timezone.utc) - timedelta(days=cfg.depth_days)
         for raw_search in self._raw_searches(cfg, board_vocab):
             async for offer in self._search(raw_search, cutoff):
@@ -115,11 +113,11 @@ class NoFluffJobs(JobBoard):
                 f"page={page}&limit={_PAGE_LIMIT}"
                 "&salaryCurrency=PLN&salaryPeriod=MONTH&sort=NEWEST"
             )
-            data = await http.http_post_json(
+            data = await self.http.post_json(
                 f"{_SEARCH_URL}?{params}",
                 {"rawSearch": raw_search},
                 headers={"Content-Type": "application/postingSearch+json"},
-                ttl=http.LISTINGS_TTL,
+                ttl=LISTINGS_TTL,
             )
             postings = data.get("postings") or []
             if not postings:
@@ -161,9 +159,8 @@ class NoFluffJobs(JobBoard):
             description=self._description(detail),
         )
 
-    @staticmethod
-    async def _detail(slug: str) -> dict:
-        detail = await http.http_get_json(f"{_API_URL}/posting/{slug}")
+    async def _detail(self, slug: str) -> dict:
+        detail = await self.http.get_json(f"{_API_URL}/posting/{slug}")
         if detail.get("status") == "DOES_NOT_EXIST":
             raise ValueError(f"nofluffjobs.com: detail missing for {slug!r}")
         return detail

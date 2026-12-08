@@ -21,6 +21,7 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Markdown, Static
 
+from app.config import ensure_config
 from app.db import OfferRecord, OfferRepository, OfferStatus, ensure_db
 from app.tui.state import BrowseState
 
@@ -191,8 +192,16 @@ def _age(moment: datetime | None) -> str:
 
 
 def main() -> None:
-    """Console-script entry: open the db and run the TUI."""
-    with closing(ensure_db()) as conn:
+    """Console-script entry: ingest config, open the db and run the TUI.
+
+    The composition root (ADR 0007): config is ingested once here —
+    opening the database needs its optional database_path /
+    migrations_dir keys (ADR 0007), and a malformed config is fatal
+    before the Textual screen ever comes up (ADR 0006)."""
+    config = ensure_config()
+    with closing(
+        ensure_db(config.search.database_path, config.search.migrations_dir)
+    ) as conn:
         state = BrowseState(OfferRepository(conn))
         JobSearchTui(state).run()
 

@@ -28,12 +28,10 @@ from __future__ import annotations
 from typing import AsyncIterator
 from urllib.parse import urlencode
 
-from app.config import ensure_config
-
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime
-from .http import LISTINGS_TTL, http_get_json
+from .http import LISTINGS_TTL
 
 _API_OFFERS = "https://justjoin.it/api/candidate-api/offers"
 _OFFER_DETAIL_URL = "https://justjoin.it/api/candidate-api/offers/{slug}"
@@ -102,14 +100,15 @@ class JustJoinIt(JobBoard):
 
     name = "justjoin.it"
 
-    def __init__(self):
+    def __init__(self, search, http):
+        super().__init__(search, http)
         self._bodies: dict[tuple[str, str], str] = {}
 
     async def _body(self, raw: dict) -> str:
         key = (raw.get("companyName") or "", raw.get("title") or "")
         body = self._bodies.get(key)
         if body is None:
-            detail = await http_get_json(
+            detail = await self.http.get_json(
                 _OFFER_DETAIL_URL.format(slug=raw["slug"])
             )
             body = detail.get("body") or ""
@@ -163,12 +162,12 @@ class JustJoinIt(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
         for params in self._queries(cfg, board_vocab):
             offset = 0
             while True:
-                data = (await http_get_json(
+                data = (await self.http.get_json(
                     f"{_API_OFFERS}?{_query_string(params, offset)}",
                     ttl=LISTINGS_TTL,
                 ))["data"]

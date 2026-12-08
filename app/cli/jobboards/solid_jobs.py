@@ -16,14 +16,15 @@ description — each offer gets one detail fetch. See docs/hosts/solid.jobs.md.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import AsyncIterator
-
-from . import http
-from app.config import ensure_config
+from typing import TYPE_CHECKING, AsyncIterator
 
 from . import seniority as sen
 from . import vocab
 from .base import JobBoard, JobOffer, parse_iso_datetime
+from .http import LISTINGS_TTL
+
+if TYPE_CHECKING:
+    from .http import HttpClient
 
 _API_LIST_URL = "https://solid.jobs/api/offers?division=it"
 _LIST_HEADERS = {"Accept": "application/vnd.solidjobs.jobofferlist+json"}
@@ -113,11 +114,11 @@ class SolidJobs(JobBoard):
         return out
 
     async def offers(self) -> AsyncIterator[JobOffer]:
-        cfg = ensure_config().search
-        board_vocab = await vocab.for_host(self.name)
-        listing = await http.http_get_json(
+        cfg = self.search
+        board_vocab = await vocab.for_host(self.name, self.http)
+        listing = await self.http.get_json(
             _API_LIST_URL, headers=_LIST_HEADERS,
-            ttl=http.LISTINGS_TTL,
+            ttl=LISTINGS_TTL,
         )
         for predicate in self._predicates(cfg, board_vocab):
             matches = [offer for offer in listing if _matches(offer, predicate)]
@@ -126,7 +127,7 @@ class SolidJobs(JobBoard):
                 reverse=True,
             )
             for offer in matches:
-                yield await _to_job_offer(offer)
+                yield await _to_job_offer(offer, self.http)
 
 
 def _matches(offer: dict, predicate: _Predicate) -> bool:
@@ -149,7 +150,7 @@ def _matches(offer: dict, predicate: _Predicate) -> bool:
     return True
 
 
-async def _to_job_offer(offer: dict) -> JobOffer:
+async def _to_job_offer(offer: dict, http: "HttpClient") -> JobOffer:
     skills = offer.get("requiredSkills") or []
     level = offer.get("experienceLevel")
     return JobOffer(
@@ -162,12 +163,12 @@ async def _to_job_offer(offer: dict) -> JobOffer:
         renewed_at=None,
         technology_stack=[skill["name"] for skill in skills],
         seniority=sen.normalize_many([level] if level else []),
-        description=await _description(offer),
+        description=await _description(offer, http),
     )
 
 
-async def _description(offer: dict) -> str:
-    detail = await http.http_get_json(
+async def _description(offer: dict, http: "HttpClient") -> str:
+    detail = await http.get_json(
         _DETAILS_URL.format(id=offer["id"], slug=offer["jobOfferUrl"]),
         headers=_DETAILS_HEADERS,
     )

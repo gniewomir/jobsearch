@@ -11,6 +11,10 @@ stored. Two TTLs govern the pipeline:
 * LISTINGS_TTL — listings: must reflect newly published offers, one
   hour is the longest staleness the scrape tolerates there.
 
+The cache is an object, not module state: constructed with the cache
+repository (the shared sqlite database) by the HttpClient composition
+and owned by it for the run (ADR 0007) — there is nothing to bind.
+
 The SQLite cache stays synchronous by design (ADR 0001): writes are
 always serial and orders of magnitude cheaper than http io.
 """
@@ -19,24 +23,11 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 
-from app.db import HttpCacheRepository, ensure_db
+from app.db import HttpCacheRepository
 
 DEFAULT_TTL = 14 * 24 * 3600.0  # seconds — offer details: two weeks
 LISTINGS_TTL = 3600.0  # seconds — listings: one hour
 VOCAB_TTL = 24 * 3600.0  # seconds — board dictionaries / facets: one day
-
-_repository: HttpCacheRepository | None = None
-
-
-def repo() -> HttpCacheRepository:
-    """Lazily open the cache db — created and migrated on first use.
-
-    The repository is created lazily, not the import: the database
-    is only opened once a cache read/write actually happens."""
-    global _repository
-    if _repository is None:
-        _repository = HttpCacheRepository(ensure_db())
-    return _repository
 
 
 def key_for(method: str, url: str, body: bytes | None) -> str:
@@ -47,20 +38,29 @@ def key_for(method: str, url: str, body: bytes | None) -> str:
     return digest.hexdigest()
 
 
-def load(key: str, ttl: float):
-    """Return (status, body) for a fresh cache entry, else None.
+class HttpCache:
+    """One run's response cache over the shared sqlite database.
 
-    Expired entries are deleted on sight. Best-effort — db failures
-    never break a run, they just count as a miss."""
-    try:
-        return repo().get(key, ttl)
-    except sqlite3.Error:
-        return None
+    Wraps the cache repository with the best-effort policy: a cache
+    failure never breaks a run — reads count as a miss, writes are
+    dropped."""
 
+    def __init__(self, repository: HttpCacheRepository) -> None:
+        self._repository = repository
 
-def store(key: str, method: str, url: str, status: int, body: bytes) -> None:
-    """Persist a response; best-effort — cache failures never break a run."""
-    try:
-        repo().put(key, method, url, status, body)
-    except sqlite3.Error:
-        pass
+    def load(self, key: str, ttl: float):
+        """Return (status, body) for a fresh cache entry, else None.
+
+        Expired entries are deleted on sight. Best-effort — db failures
+        never break a run, they just count as a miss."""
+        try:
+            return self._repository.get(key, ttl)
+        except sqlite3.Error:
+            return None
+
+    def store(self, key: str, method: str, url: str, status: int, body: bytes) -> None:
+        """Persist a response; best-effort — cache failures never break a run."""
+        try:
+            self._repository.put(key, method, url, status, body)
+        except sqlite3.Error:
+            pass

@@ -10,8 +10,9 @@ The keyword specs run over any TextualOffer (base.py) — scrape-time
 JobOffers in the pipeline and stored OfferRecords in the pipeline's
 retroactive re-filter of the database.
 
-Parsed keyword rules come from app.config (ADR 0006): constructors
-accept an optional rules tuple and default via ensure_config().
+Parsed keyword rules are injected at construction (ADR 0007): the
+pipeline passes the tuples from ensure_config()'s Config DTO
+(ADR 0006).
 
 Seniority is the exception: it reads the canonical seniority list from
 SearchConfig, not a keyword file, and needs offer.seniority — a field
@@ -24,7 +25,7 @@ from abc import abstractmethod
 from typing import Iterable
 
 from app.cli.jobboards import JobOffer
-from app.config import KeywordRule, ensure_config
+from app.config import KeywordRule
 
 from .base import KeywordSpec, TextualOffer, offer_texts
 
@@ -34,9 +35,10 @@ class _Blacklist(KeywordSpec):
 
     NAME: str  # stats-friendly identifier
 
-    def __init__(self, rules: tuple[KeywordRule, ...] | None = None) -> None:
+    def __init__(self, rules: tuple[KeywordRule, ...]) -> None:
+        # Rules are injected (ADR 0007) — a spec carries no config access.
         self.name = type(self).NAME
-        self.rules = rules if rules is not None else getattr(ensure_config(), self.name)
+        self.rules = rules
 
     def is_satisfied_by(self, offer: TextualOffer) -> bool:
         return not any(rule.matches(self._texts(offer)) for rule in self.rules)
@@ -81,9 +83,10 @@ class Whitelist(KeywordSpec):
 
     NAME = "whitelist"
 
-    def __init__(self, rules: tuple[KeywordRule, ...] | None = None) -> None:
+    def __init__(self, rules: tuple[KeywordRule, ...]) -> None:
+        # Rules are injected (ADR 0007) — a spec carries no config access.
         self.name = self.NAME
-        self.rules = rules if rules is not None else ensure_config().whitelist
+        self.rules = rules
 
     def is_satisfied_by(self, offer: TextualOffer) -> bool:
         if not self.rules:
@@ -105,11 +108,12 @@ class Seniority:
     persisted).
     """
 
-    def __init__(self, allowed: Iterable[str] | None = None) -> None:
+    def __init__(self, allowed: Iterable[str] | None) -> None:
+        # The canonical seniority list is injected (ADR 0007); None is
+        # the config's own "unrestricted" value, not a service-locator
+        # fallback — an unset seniority demands nothing.
         self.name = "seniority"
-        self.allowed = frozenset(
-            allowed if allowed is not None else (ensure_config().search.seniority or ())
-        )
+        self.allowed = frozenset(allowed) if allowed is not None else frozenset()
 
     def is_satisfied_by(self, offer: JobOffer) -> bool:
         if not self.allowed:

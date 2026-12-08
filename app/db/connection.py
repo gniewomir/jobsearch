@@ -1,18 +1,19 @@
 """SQLite connection management.
 
 ensure_db() is the only way the rest of the codebase opens the
-database: it resolves the database file and the migrations directory
-from config.yaml (optional keys database_path / migrations_dir,
-defaults DB_PATH / MIGRATIONS_DIR — ADR 0007), creates the file and
-applies pending migrations — callers never check for existence
-themselves.
+database: it creates the file and applies pending migrations —
+callers never check for existence themselves. Both paths arrive as
+required parameters (ADR 0007): the composition root ingests
+config.yaml (ADR 0006) and passes the database_path /
+migrations_dir keys through; None keeps the package-anchored defaults
+below. app/db itself stays free of app/config — it imports nothing
+from it (ADR 0003 restored in full).
 """
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
-from app.config import ensure_config
 from app.db.migrations import MIGRATIONS_DIR, apply_migrations
 
 DB_PATH = Path(__file__).resolve().parents[2] / "data" / "jobsearch.db"
@@ -31,22 +32,23 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-def ensure_db() -> sqlite3.Connection:
+def ensure_db(
+    database_path: Path | None, migrations_dir: Path | None
+) -> sqlite3.Connection:
     """Open the database, creating/migrating it when needed; idempotent.
 
-    Both paths come from config.yaml (ADR 0007), resolved through
-    ensure_config() — the single resolution point (ADR 0006), so every
-    consumer (cli pipeline, tui, http cache) opens the same database
-    even when the keys are set. Unset keys mean the package-anchored
-    defaults above. Going through ensure_config() also means opening
-    the database ingests config: missing files are created from
-    templates, a malformed config is fatal.
+    Both paths come from config.yaml's optional database_path /
+    migrations_dir keys (ADR 0007), resolved by the caller — the
+    composition root ingests config via ensure_config() (ADR 0006)
+    and passes the keys through (ADR 0007). None means the
+    package-anchored defaults above, so an unset key keeps the
+    pre-ADR behaviour.
 
-    app/config is a bottom-level shared package, not a consumer —
-    app/db still imports nothing from app/cli, app/tui, ... (ADR 0003),
-    and app/config imports nothing from app/db.
+    The parameters are required on purpose: a call site that forgets
+    them fails loudly (TypeError) instead of silently opening the
+    default database — the split-brain guard for a configurable
+    database file.
     """
-    search = ensure_config().search
-    conn = connect(search.database_path or DB_PATH)
-    apply_migrations(conn, search.migrations_dir or MIGRATIONS_DIR)
+    conn = connect(database_path or DB_PATH)
+    apply_migrations(conn, migrations_dir or MIGRATIONS_DIR)
     return conn

@@ -1,19 +1,25 @@
 """Per-board vocabulary resolution (ADR 0002).
 
-Fetches each board's technology / city dictionaries through the existing
-HTTP layer (cached under VOCAB_TTL). Resolution contract: a canonical
-tech or city maps to the board-side value, or None (the board skips
-that tech with a warning). Vocabulary fetch failures warn and proceed
-unvalidated — a transient board outage must never hard-fail a run.
+Fetches each board's technology / city dictionaries through the run's
+injected HTTP client (responses cached under VOCAB_TTL). Resolution
+contract: a canonical tech or city maps to the board-side value, or
+None (the board skips that tech with a warning). Vocabulary fetch
+failures warn and proceed unvalidated — a transient board outage must
+never hard-fail a run.
 """
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from . import http
 from app.log import get_logger
+
+from .http import VOCAB_TTL
+
+if TYPE_CHECKING:
+    from .http import HttpClient
 
 log = get_logger("vocab")
 
@@ -70,12 +76,12 @@ class BoardVocab:
 
 # -- per-board fetchers ---------------------------------------------------
 
-async def _theprotocol() -> BoardVocab:
+async def _theprotocol(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="theprotocol.it")
     try:
-        techs = await http.http_get_json(
+        techs = await client.get_json(
             "https://apus-api.theprotocol.it/dictionary/technologies",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )
         table: dict[str, str] = {}
         for entry in techs if isinstance(techs, list) else []:
@@ -92,14 +98,14 @@ async def _theprotocol() -> BoardVocab:
     return vocab
 
 
-async def _justjoin() -> BoardVocab:
+async def _justjoin(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="justjoin.it")
     try:
         # categories sitemap: <loc>.../job-offers/.../{category}</loc>
         # follow redirects (public.justjoin.com CDN)
-        xml = (await http.http_get(
+        xml = (await client.get(
             "https://justjoin.it/sitemaps/categories.xml",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )).decode("utf-8", errors="replace")
         cats = re.findall(
             r"/job-offers/(?:[^/<]+/)?([a-z0-9-]+)</loc>", xml, flags=re.I
@@ -170,14 +176,14 @@ _NEXT_DATA_RE = re.compile(
 )
 
 
-async def _pracuj() -> BoardVocab:
+async def _pracuj(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="it.pracuj.pl")
     try:
         # Facet table: [{type:'itth', items:[{key, value:count}, ...]}]
-        facet = await http.http_get_json(
+        facet = await client.get_json(
             "https://massachusetts.pracuj.pl/jobOffers/listing/count/grouped"
             "?groupBy=itth&pn=1&rop=50&iwhpl=true&subservice=1",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )
         live_ids = set()
         groups = facet if isinstance(facet, list) else (
@@ -195,7 +201,7 @@ async def _pracuj() -> BoardVocab:
                     if code is not None:
                         live_ids.add(str(code))
         # Name dictionary from any listing page's __NEXT_DATA__.
-        html = await http.cffi_get_text(
+        html = await client.cffi_get_text(
             "https://it.pracuj.pl/praca?pn=1",
         )
         match = _NEXT_DATA_RE.search(html)
@@ -276,12 +282,12 @@ async def _pracuj() -> BoardVocab:
     return vocab
 
 
-async def _nofluffjobs() -> BoardVocab:
+async def _nofluffjobs(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="nofluffjobs.com")
     try:
-        techs = await http.http_get_json(
+        techs = await client.get_json(
             "https://nofluffjobs.com/api/technologies",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )
         table: dict[str, str] = {}
         entries = techs if isinstance(techs, list) else (
@@ -295,9 +301,9 @@ async def _nofluffjobs() -> BoardVocab:
                 name = entry.get("name") or entry.get("value") or entry.get("label")
                 if isinstance(name, str) and name.strip():
                     table[_fold(name)] = name
-        config = await http.http_get_json(
+        config = await client.get_json(
             "https://nofluffjobs.com/api/joboffers/autocomplete/config",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )
         cities: dict[str, str] = {}
         city_entries = (
@@ -337,12 +343,12 @@ async def _nofluffjobs() -> BoardVocab:
     return vocab
 
 
-async def _eldorado() -> BoardVocab:
+async def _eldorado(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="czyjesteldorado.pl")
     try:
-        html = (await http.http_get(
+        html = (await client.get(
             "https://czyjesteldorado.pl/search?postedWithin=7d&sort=newest&page=1",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )).decode("utf-8", errors="replace")
         # Pull facets from the flight payload: "facets":{...}
         # Prefer tag/city facet values as exact query values.
@@ -391,13 +397,13 @@ async def _eldorado() -> BoardVocab:
     return vocab
 
 
-async def _solid() -> BoardVocab:
+async def _solid(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="solid.jobs")
     try:
-        listing = await http.http_get_json(
+        listing = await client.get_json(
             "https://solid.jobs/api/offers?division=it",
             headers={"Accept": "application/vnd.solidjobs.jobofferlist+json"},
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )
         technologies: dict[str, str] = {}
         cities: dict[str, str] = {}
@@ -421,14 +427,14 @@ async def _solid() -> BoardVocab:
     return vocab
 
 
-async def _bulldog() -> BoardVocab:
+async def _bulldog(client: "HttpClient") -> BoardVocab:
     vocab = BoardVocab(host="bulldogjob.pl")
     try:
         # skills are a hidden taxonomy — accept config names as-is
         # (case-insensitive). Cities from jobsLocations on any listing.
-        html = (await http.http_get(
+        html = (await client.get(
             "https://bulldogjob.pl/companies/jobs/s/city,Remote/order,published,desc",
-            ttl=http.VOCAB_TTL,
+            ttl=VOCAB_TTL,
         )).decode("utf-8", errors="replace")
         match = _NEXT_DATA_RE.search(html)
         cities: dict[str, str] = {_fold("remote"): "Remote"}
@@ -466,8 +472,9 @@ async def _bulldog() -> BoardVocab:
 _cache: dict[str, BoardVocab] = {}
 
 
-async def for_host(host: str) -> BoardVocab:
-    """Return (and cache) the vocabulary for `host`."""
+async def for_host(host: str, client: "HttpClient") -> BoardVocab:
+    """Return (and cache) the vocabulary for `host`, fetched through the
+    run's injected HTTP client."""
     if host in _cache:
         return _cache[host]
     loaders = {
@@ -483,7 +490,7 @@ async def for_host(host: str) -> BoardVocab:
     if loader is None:
         vocab = BoardVocab(host=host, loaded=False)
     else:
-        vocab = await loader()
+        vocab = await loader(client)
     _cache[host] = vocab
     return vocab
 
