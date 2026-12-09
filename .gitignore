@@ -1,7 +1,6 @@
 __pycache__
 .ruff_cache
-data/*.txt
-data/*.db*
+data/*
 dist/
 .idea
 .venv
